@@ -32,6 +32,12 @@ export class HeadlessController {
   // Termination control
   private exitCode: number = ExitCode.OK;
   private isShuttingDown: boolean = false;
+  // Set just before the port closes, after the shutdown's tail capture. Serial data is
+  // logged until then.
+  private captureClosed: boolean = false;
+  private lastDataAt: number = 0;
+  private static readonly TAIL_QUIET_MS = 50;
+  private static readonly TAIL_CAP_MS = 500;
   // Set when initiateShutdown() has run to completion. run() installs `resolveRun`
   // only AFTER the (optional) download returns, so a shutdown that starts and
   // finishes while that download is still in flight would find no resolver and drop
@@ -223,21 +229,51 @@ export class HeadlessController {
    * Handle incoming serial data
    */
   private handleSerialData(data: Buffer): void {
-    if (this.isShuttingDown) {
-      return; // Ignore data during shutdown
+    // A shutdown does not stop the capture: what the P2 sent before the port closes
+    // belongs in the log (see initiateShutdown). If the P2 is still transmitting when the
+    // tail capture ends, the log already says so.
+    if (this.captureClosed) {
+      return;
     }
+    this.lastDataAt = Date.now();
 
     // Log raw USB traffic if enabled
     if (this.usbLogger) {
       this.usbLogger.log(data);
     }
 
-    // Convert buffer to string for logging
-    // Handle both text and binary data
-    const text = data.toString('utf-8');
+    // One character per byte (latin1), so the logger writes back exactly the bytes
+    // received. UTF-8 here turned every non-UTF-8 byte, and every multi-byte character
+    // split across two reads, into U+FFFD.
+    const text = data.toString('latin1');
 
     // Log the data (HeadlessFileLogger will check for end-marker)
     this.logger.logMessage(text);
+  }
+
+  /**
+   * Keep capturing after a shutdown begins until the line has been quiet for
+   * TAIL_QUIET_MS, or TAIL_CAP_MS has passed. Output still in flight when the marker,
+   * the timeout or Ctrl-C lands (in the USB adapter, the OS buffer, the next read) gets
+   * to the log instead of being dropped or flushed away by the port close.
+   */
+  private async waitForQuietLine(): Promise<void> {
+    const started = Date.now();
+    for (;;) {
+      const now = Date.now();
+      if (now - Math.max(this.lastDataAt, started) >= HeadlessController.TAIL_QUIET_MS) {
+        return;
+      }
+      if (now - started >= HeadlessController.TAIL_CAP_MS) {
+        const text =
+          `The P2 was still transmitting ${now - started} ms after the shutdown began; ` +
+          `output after this point is not in the log`;
+        console.log(`[HEADLESS] ${text}`);
+        this.logger.logSystem(text);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   /**
@@ -553,6 +589,13 @@ export class HeadlessController {
     //
     // Awaiting is also correct for its own sake: it means the port is genuinely
     // released before the run resolves, rather than closing behind us.
+    if (this.serialPort) {
+      // Capture what is still arriving before closing: the close discards the OS receive
+      // buffer, and output in flight when the run ended is often the part that matters.
+      await this.waitForQuietLine();
+      this.captureClosed = true;
+    }
+    // Re-read the field: the wait above is an await.
     if (this.serialPort) {
       try {
         this.serialPort.setShuttingDown(true);

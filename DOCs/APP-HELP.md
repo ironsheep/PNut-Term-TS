@@ -507,6 +507,10 @@ pnut-term-ts --headless -r test.bin --end-marker  # headless, exit on end-sessio
 mode and with no option; the log shows it as `Cog0  <END_SESSION>`. The options above add a
 *text* marker on top of that.
 
+A headless log holds every byte the P2 sent until the port closed, exactly as received,
+including the marker line and output that was still arriving when the run ended. A last
+line with no line ending is logged, followed by a `[SYSTEM]` line that says so.
+
 `-r` and `-f` are mutually exclusive; `--timeout` requires `--headless`; `--end-marker`
 requires `--headless` or `--exit-on-end-session`. A bad command line stops before anything
 runs and exits with code `2`; option-value and flag-combination problems are all reported

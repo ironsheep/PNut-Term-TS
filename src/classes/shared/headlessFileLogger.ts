@@ -59,8 +59,22 @@ export class HeadlessFileLogger {
   // Callback for end-marker detection
   private onEndMarkerDetected: (() => void) | null = null;
   private endMarkers: string[] = [];
+  // The same markers as byte strings, the form the serial text is searched in (see logMessage).
+  private endMarkerBytes: string[] = [];
   private markerSearchBuffer: string = ''; // Rolling buffer for cross-chunk marker detection
   private maxMarkerLength: number = 0;
+  // The run's end (a marker or DEBUG_END_SESSION) is announced once. Serial data that
+  // arrives after it, while the port is still open, is still logged.
+  private endFired: boolean = false;
+  // DEBUG_END_SESSION seen with no line ending yet: the CR LF that follows it belongs to it.
+  private swallowSentinelEol: boolean = false;
+  // Bytes of serial text written since the last line ending. Non-zero at close means the
+  // P2's last line had no line ending, and the log says so.
+  private unterminatedTailBytes: number = 0;
+
+  // Settles once the header is written (or the file has failed). close() waits on it, so a
+  // run that ends before the file opens still gets everything it buffered.
+  private ready: Promise<void> = Promise.resolve();
 
   constructor(context: Context) {
     this.context = context;
@@ -68,8 +82,17 @@ export class HeadlessFileLogger {
     // Set up end-markers if configured
     if (context.runEnvironment.headlessEndMarker) {
       this.endMarkers = context.runEnvironment.headlessEndMarker;
-      this.maxMarkerLength = Math.max(...this.endMarkers.map((m) => m.length));
+      this.endMarkerBytes = this.endMarkers.map((m) => HeadlessFileLogger.toByteString(m));
+      this.maxMarkerLength = Math.max(...this.endMarkerBytes.map((m) => m.length));
     }
+  }
+
+  /**
+   * Text the program writes about itself (system lines, warnings) as a byte string: its
+   * UTF-8 encoding, one character per byte. Serial data arrives in that form already.
+   */
+  private static toByteString(text: string): string {
+    return Buffer.from(text, 'utf8').toString('latin1');
   }
 
   /**
@@ -102,25 +125,29 @@ export class HeadlessFileLogger {
       this.logFilePath = path.join(logsDir, `${basename}_${timestamp}.log`);
       if (ENABLE_CONSOLE_LOG) console.log('[HEADLESS] Log file path:', this.logFilePath);
 
-      // Create write stream
-      this.logFile = fs.createWriteStream(this.logFilePath, { flags: 'a' });
+      // Create write stream. The handlers below use this local, never `this.logFile`,
+      // which close() releases.
+      const stream = fs.createWriteStream(this.logFilePath, { flags: 'a' });
+      this.logFile = stream;
+      let settleReady: () => void = () => undefined;
+      this.ready = new Promise<void>((resolve) => (settleReady = resolve));
 
       // Wait for the stream to be ready before writing
-      this.logFile.once('open', (fd) => {
+      stream.once('open', (fd) => {
         // Write header
-        this.logFile!.write(`=== Headless Mode Session Started at ${getFormattedDateTimeISO()} ===\n`);
+        stream.write(`=== Headless Mode Session Started at ${getFormattedDateTimeISO()} ===\n`);
         // Record the exact build that produced this log. LOGGING-STANDARDS.md
         // requires this of EVERY session, and headless logs are the agent/CI
         // feedback loop — they need it most. Only the GUI logger had it.
-        this.logFile!.write(`PNut-Term-TS: v${APP_VERSION}\n`);
-        this.logFile!.write(`Mode: Headless (no GUI)\n`);
+        stream.write(`PNut-Term-TS: v${APP_VERSION}\n`);
+        stream.write(`Mode: Headless (no GUI)\n`);
         if (this.endMarkers.length > 0) {
-          this.logFile!.write(`End Markers: ${this.endMarkers.map((m) => `"${m}"`).join(', ')}\n`);
+          stream.write(`End Markers: ${this.endMarkers.map((m) => `"${m}"`).join(', ')}\n`);
         }
         if (this.context.runEnvironment.headlessTimeout) {
-          this.logFile!.write(`Timeout: ${this.context.runEnvironment.headlessTimeout} seconds\n`);
+          stream.write(`Timeout: ${this.context.runEnvironment.headlessTimeout} seconds\n`);
         }
-        this.logFile!.write(`=====================================\n\n`, (err) => {
+        stream.write(`=====================================\n\n`, (err) => {
           if (err) {
             // logFileReady stays false, so EVERY later message queues in
             // pendingLogMessages and is never flushed: an empty log, and (before this)
@@ -139,14 +166,16 @@ export class HeadlessFileLogger {
             this.logFileReady = true;
             this.flushPendingMessages();
           }
+          settleReady();
         });
       });
 
       // Handle stream errors. `on`, not `once`: a stream that errors repeatedly (a full
       // disk, a yanked volume) reported only its FIRST error and then went quiet, which
       // reads exactly like a healthy log.
-      this.logFile.on('error', (err) => {
+      stream.on('error', (err) => {
         this.markCaptureFault(`log write stream error (${err.message}) — this log is missing data`);
+        settleReady(); // a stream that failed to open never fires 'open'
       });
 
       console.log('[HEADLESS] Log file initialized:', this.logFilePath);
@@ -182,29 +211,47 @@ export class HeadlessFileLogger {
   }
 
   /**
-   * Log a message from serial data.
+   * Log serial data, given as a BYTE STRING: one character per received byte
+   * (`buffer.toString('latin1')`), so every byte reaches the file exactly as received.
+   * Decoding each chunk as UTF-8 instead turned every byte that is not valid UTF-8, and
+   * every multi-byte character split across two reads, into U+FFFD.
+   *
    * Reassembles arbitrary USB chunks into complete lines before writing,
    * so each log entry corresponds to a logical line (CR/LF terminated).
+   *
+   * Every chunk is written in full, including the one that carries the end marker or
+   * DEBUG_END_SESSION, and so is anything that arrives after the end while the port is
+   * still open. The end itself is announced once, after the lines that came with it.
    */
   public logMessage(message: string): void {
+    if (this.swallowSentinelEol) {
+      // DEBUG_END_SESSION's own CR LF, which arrived after the line was already written.
+      let eol = 0;
+      while (eol < message.length && eol < 2 && (message[eol] === '\r' || message[eol] === '\n')) {
+        eol++;
+      }
+      message = message.substring(eol);
+      if (message.length > 0 || eol === 2) {
+        this.swallowSentinelEol = false;
+      }
+      if (message.length === 0) {
+        return;
+      }
+    }
+
     // Check for end-markers using rolling buffer to handle markers split across chunks
-    // (serial data arrives in arbitrary-sized chunks that can split marker strings)
-    if (this.endMarkers.length > 0 && this.onEndMarkerDetected) {
+    // (serial data arrives in arbitrary-sized chunks that can split marker strings).
+    // The hit is only noted here; it is acted on below, once this chunk is in the log.
+    let markerHit: string | null = null;
+    if (!this.endFired && this.endMarkerBytes.length > 0 && this.onEndMarkerDetected) {
       this.markerSearchBuffer += message;
 
-      for (const marker of this.endMarkers) {
-        if (this.markerSearchBuffer.includes(marker)) {
-          console.log(`[HEADLESS] End marker "${marker}" detected!`);
-          // Flush any accumulated partial line before shutdown
-          this.flushLineAccumulator();
-          this.logSystem(`End marker "${marker}" detected - initiating shutdown`);
-          this.onEndMarkerDetected();
-          return;
-        }
-      }
-
-      // Keep only enough tail to detect markers split across the next chunk boundary
-      if (this.markerSearchBuffer.length > this.maxMarkerLength * 2) {
+      const hitIndex = this.endMarkerBytes.findIndex((marker) => this.markerSearchBuffer.includes(marker));
+      if (hitIndex >= 0) {
+        markerHit = this.endMarkers[hitIndex];
+        this.markerSearchBuffer = '';
+      } else if (this.markerSearchBuffer.length > this.maxMarkerLength * 2) {
+        // Keep only enough tail to detect markers split across the next chunk boundary
         this.markerSearchBuffer = this.markerSearchBuffer.slice(-(this.maxMarkerLength - 1));
       }
     }
@@ -223,6 +270,7 @@ export class HeadlessFileLogger {
     // Reset idle timer on every chunk
     if (this.lineFlushTimer) {
       clearTimeout(this.lineFlushTimer);
+      this.lineFlushTimer = null;
     }
 
     // Extract and write all complete lines
@@ -231,22 +279,31 @@ export class HeadlessFileLogger {
       // Extract line including the \n
       const line = this.lineAccumulator.substring(0, newlineIdx + 1);
       this.lineAccumulator = this.lineAccumulator.substring(newlineIdx + 1);
-      if (this.endSessionIfSentinel(line)) {
-        return;
+      if (!this.writeIfEndSessionSentinel(line)) {
+        this.writeSerialText(line);
       }
-      this.writeToLog(line);
       newlineIdx = this.lineAccumulator.indexOf('\n');
     }
 
     // A sentinel with no CR LF after it ends the run now, not after the idle flush.
-    if (this.endSessionIfSentinel(this.lineAccumulator)) {
+    if (this.writeIfEndSessionSentinel(this.lineAccumulator)) {
+      this.lineAccumulator = '';
+      this.swallowSentinelEol = true;
+    }
+
+    // The marker's chunk is in the log; a marker in an unterminated tail goes in with it,
+    // so the marker always precedes the line announcing it.
+    if (markerHit !== null) {
+      this.flushLineAccumulator();
+      console.log(`[HEADLESS] End marker "${markerHit}" detected!`);
+      this.fireEnd(`End marker "${markerHit}" detected - initiating shutdown`);
       return;
     }
 
     // HARD BOUND: a stream that never presents a line terminator must not accumulate forever.
     // The idle timer cannot rescue it — while data keeps arriving the timer keeps being reset.
     if (this.lineAccumulator.length >= HeadlessFileLogger.MAX_UNTERMINATED_LINE_BYTES) {
-      this.writeToLog(this.lineAccumulator);
+      this.writeSerialText(this.lineAccumulator);
       this.lineAccumulator = '';
     }
 
@@ -257,12 +314,26 @@ export class HeadlessFileLogger {
   }
 
   /**
+   * Announce the end of the run (once) and hand it to the controller.
+   */
+  private fireEnd(systemLine: string): void {
+    if (this.endFired) {
+      return;
+    }
+    this.endFired = true;
+    this.logSystem(systemLine);
+    if (this.onEndMarkerDetected) {
+      this.onEndMarkerDetected();
+    }
+  }
+
+  /**
    * DEBUG(DEBUG_END_SESSION) ends the run with no flag needed (PNut parity,
    * DebugUnit.pas:196): the line "CogN  [ts  ]ESC", with or without CR LF after it.
-   * Writes the line as "CogN  <END_SESSION>" and fires the end callback.
-   * Returns true when the run is ending, so the caller stops processing.
+   * Writes the line as "CogN  <END_SESSION>" and, the first time, ends the run.
+   * Returns true when the line was the sentinel (and has been written).
    */
-  private endSessionIfSentinel(line: string): boolean {
+  private writeIfEndSessionSentinel(line: string): boolean {
     // The sentinel sits at the START of the line, and its longest form
     // ("CogN  $XXXX_XXXX_XXXX_XXXX  " + ESC) is 29 bytes. Look at a bounded head only:
     // this runs on the line accumulator for every chunk, and converting the whole
@@ -273,23 +344,30 @@ export class HeadlessFileLogger {
     const head = line.length > HeadlessFileLogger.END_SESSION_HEAD_CHARS
       ? line.substring(0, HeadlessFileLogger.END_SESSION_HEAD_CHARS)
       : line;
-    // utf8, not latin1: latin1 would fold a character such as U+011B onto byte 0x1B.
-    const bytes = new Uint8Array(Buffer.from(head, 'utf8'));
+    // The text is a byte string, so latin1 gives back exactly the received bytes.
+    const bytes = new Uint8Array(Buffer.from(head, 'latin1'));
     if (endSessionEscIndex(bytes) < 0) {
       return false;
     }
-    this.lineAccumulator = '';
-    if (this.lineFlushTimer) {
-      clearTimeout(this.lineFlushTimer);
-      this.lineFlushTimer = null;
+    this.writeSerialText(`${formatEndSessionLine(bytes)}\r\n`);
+    if (!this.endFired) {
+      console.log('[HEADLESS] DEBUG_END_SESSION received');
     }
-    this.writeToLog(`${formatEndSessionLine(bytes)}\r\n`);
-    console.log('[HEADLESS] DEBUG_END_SESSION received');
-    this.logSystem('DEBUG_END_SESSION received - initiating shutdown');
-    if (this.onEndMarkerDetected) {
-      this.onEndMarkerDetected();
-    }
+    this.fireEnd('DEBUG_END_SESSION received - initiating shutdown');
     return true;
+  }
+
+  /**
+   * Write serial text and track whether the P2's output currently ends mid-line.
+   */
+  private writeSerialText(text: string): void {
+    this.writeToLog(text);
+    const last = text.charCodeAt(text.length - 1);
+    if (last === 0x0a || last === 0x0d) {
+      this.unterminatedTailBytes = 0;
+    } else {
+      this.unterminatedTailBytes += text.length;
+    }
   }
 
   /**
@@ -301,7 +379,7 @@ export class HeadlessFileLogger {
       this.lineFlushTimer = null;
     }
     if (this.lineAccumulator.length > 0) {
-      this.writeToLog(this.lineAccumulator);
+      this.writeSerialText(this.lineAccumulator);
       this.lineAccumulator = '';
     }
   }
@@ -310,14 +388,14 @@ export class HeadlessFileLogger {
    * Log a system message (not from serial data)
    */
   public logSystem(message: string): void {
-    this.writeToLog(`[SYSTEM] ${message}`);
+    this.writeToLog(HeadlessFileLogger.toByteString(`[SYSTEM] ${message}`));
   }
 
   /**
    * Log a warning message
    */
   public logWarning(message: string): void {
-    this.writeToLog(`[WARNING] ${message}`);
+    this.writeToLog(HeadlessFileLogger.toByteString(`[WARNING] ${message}`));
     // Also output to console for visibility
     console.warn(`[HEADLESS WARNING] ${message}`);
   }
@@ -326,7 +404,7 @@ export class HeadlessFileLogger {
    * Log an error message
    */
   public logError(message: string): void {
-    this.writeToLog(`[ERROR] ${message}`);
+    this.writeToLog(HeadlessFileLogger.toByteString(`[ERROR] ${message}`));
     console.error(`[HEADLESS ERROR] ${message}`);
   }
 
@@ -347,7 +425,7 @@ export class HeadlessFileLogger {
   }
 
   /**
-   * Write message to log file (buffered for performance)
+   * Write message to log file (buffered for performance). `message` is a byte string.
    */
   private writeToLog(message: string): void {
     const timestamp = getFormattedDateTimeISO();
@@ -423,7 +501,8 @@ export class HeadlessFileLogger {
       return;
     }
 
-    const data = this.writeBuffer.join('');
+    // The buffer holds byte strings: latin1 turns each character back into its one byte.
+    const data = Buffer.from(this.writeBuffer.join(''), 'latin1');
     this.writeBuffer = [];
 
     // Async write with error handling
@@ -439,9 +518,22 @@ export class HeadlessFileLogger {
    * the write stream has fully flushed and closed — the log is the product, so
    * callers must await this before exiting or the tail of the log is truncated.
    */
-  public close(): Promise<void> {
+  public async close(): Promise<void> {
+    // A run can end before the file has opened. Everything logged so far is waiting in
+    // pendingLogMessages, and it goes in once the header is down.
+    await this.ready;
+
     // Flush any partial line waiting for more data
     this.flushLineAccumulator();
+
+    // The P2's last line had no line ending. It is in the log as received; say so, so a
+    // reader does not take a cut-off line for a lost one, or the reverse.
+    if (this.unterminatedTailBytes > 0) {
+      this.logSystem(
+        `The P2's last line had no line ending (${this.unterminatedTailBytes} bytes); it is logged above as received`
+      );
+      this.unterminatedTailBytes = 0;
+    }
 
     // Flush any remaining buffered data
     this.flushWriteBuffer();

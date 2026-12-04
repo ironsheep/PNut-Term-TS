@@ -124,6 +124,13 @@ Headless runs terminate on a signal (Ctrl+C / SIGTERM), a `--timeout`, an
 `--end-marker`, or `debug(DEBUG_END_SESSION)`, which needs no option (see
 [Command-Line Reference](#command-line-reference)).
 
+The log holds every byte the P2 sent until the port closed, exactly as received. That
+includes the line with the marker and anything that arrived with it or just after it.
+When the run ends, the port stays open until the P2 has been quiet for 50 ms, so output
+already in flight still reaches the log. If the P2 is still sending half a second after
+the run ended, the log says where the capture stopped. If the P2's last line had no line
+ending, it is still logged, and a `[SYSTEM]` line after it says so.
+
 ---
 
 ## Quick Start

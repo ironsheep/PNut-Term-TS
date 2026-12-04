@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.1.4 (2026-12-03)
+
+A `--headless` log now ends with the last thing the P2 sent.
+
+### Bug Fixes
+
+- **`--headless --end-marker`**: the marker line is in the log, and so is every line that
+  arrived with it. Before, the whole USB read that carried the marker was lost, so the
+  last few lines of a run (often its results) were missing and the run still exited 0
+- **`--headless` runs, any ending**: output still arriving when the run ends (marker,
+  `--timeout`, Ctrl+C or `DEBUG_END_SESSION`) is logged. The port stays open until the P2
+  has been quiet for 50 ms, up to half a second, and the log says if the P2 was still
+  sending when the port closed
+- **`--headless` log bytes**: every byte is written exactly as received. Before, a byte
+  that is not valid UTF-8, or a character split across two USB reads, became `�`
+- **`--headless`, last line with no line ending**: logged, followed by a `[SYSTEM]` line
+  that says it had no line ending and how many bytes it holds
+- **`DEBUG_END_SESSION` in `--headless`**: lines in the same USB read after it are logged,
+  and the run ends once instead of announcing the end again for each later read
+- **`--headless` run that ends before its log file opens**: the output received so far is
+  written instead of lost
+
 ## v1.1.3 (2026-11-24)
 
 The single-step debugger's disassembly reads exactly as PNut's does.

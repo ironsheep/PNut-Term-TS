@@ -161,7 +161,8 @@ describe('shutdown racing a headless download (the getCurrentBaudRate null deref
 
       // The teardown: exactly what the --timeout timer / SIGINT / end marker do.
       (controller as any).beginShutdown(ExitCode.RunTimeout, 'Timeout');
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      // Past the shutdown's tail capture (the port stays open until the line is quiet).
+      await new Promise((resolve) => setTimeout(resolve, 150));
       expect((controller as any).serialPort).toBeNull(); // the field really is nulled
 
       download.resolve({ success: true });

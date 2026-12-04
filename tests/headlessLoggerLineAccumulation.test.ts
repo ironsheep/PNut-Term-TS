@@ -30,7 +30,9 @@ function makeLogger(): any {
   logger.lineFlushTimer = null;
   logger.LINE_FLUSH_TIMEOUT_MS = 50;
   logger.endMarkers = [];
+  logger.endMarkerBytes = [];
   logger.onEndMarkerDetected = null;
+  logger.unterminatedTailBytes = 0;
   logger.markerSearchBuffer = '';
   logger.maxMarkerLength = 32;
   logger.written = [];

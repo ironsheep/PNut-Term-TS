@@ -133,6 +133,7 @@ const CONSUMERS: Consumer[] = [
       logger.lineFlushTimer = null;
       logger.LINE_FLUSH_TIMEOUT_MS = 50;
       logger.endMarkers = [];
+      logger.endMarkerBytes = [];
       logger.onEndMarkerDetected = null;
       logger.markerSearchBuffer = '';
       logger.maxMarkerLength = 32;
