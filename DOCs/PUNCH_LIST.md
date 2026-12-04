@@ -2,10 +2,11 @@
 
 Tracking items that need attention before or shortly after release.
 
-Last swept: **2026-07-27** (v1.0.0 release sweep — the 1.0.0 gate program and every other
-confirmed-done item moved to `DOCs/plans/archive/PUNCH-LIST-2026-07-27-archive.md`).
+Last swept: **2026-11-24** (SSDB input-parity sprint closeout: the certified sprint section
+and the closed doc-drift findings moved to `DOCs/plans/archive/PUNCH-LIST-2026-11-24-archive.md`).
+Previous sweep: 2026-07-27, `DOCs/plans/archive/PUNCH-LIST-2026-07-27-archive.md`.
 
-**v1.0.0 is the current release.** The `🚦 GATES 1.0.0` program is complete — G1–G7 all closed — and the
+**v1.1.4 is the current release.** The `🚦 GATES 1.0.0` program is complete — G1–G7 all closed — and the
 roster, with each gate's closure record, is preserved in that archive. Nothing on this list
 gates a release any longer; everything here is post-1.0 work.
 
@@ -23,6 +24,10 @@ gates a release any longer; everything here is post-1.0 work.
   - Parse parity complete (`isRange`/`busWidth` tagged), but the renderer has NO bus path: `drawChannelFromSamples` only draws a 1-bit high/low trace (`invSample = 1 - samples[i]`), so a RANGE bus shows as N stacked 1-bit lines instead of one multi-bit value (bus-band) waveform. Fix = a new bus-waveform draw branch (logic-analyzer bus band with value crossings).
   - Not exercised by fig-06 (single-bit channels only). **Demo written:** `REF-NO-COMMIT/WIndow ISSUES/fig-11-logic-range/` (DRAFT, needs compile-check).
 
+- [~] **FIXED in code 2026-11-24 (v1.1.3 candidate, commits `6938e11` + `54efaf7`), awaiting a hardware look against PNut.** The disassembler is now a one-for-one port of `P2Disassemble` (p2com.asm `_disassemble`), and the rows are drawn per `DebuggerUnit.pas:1484-1535`. Validation: Test Plan v2 Test 0 step 4 and Test 4 steps 6–7, side by side with PNut. Original finding: **SSDB disassembler operand-TEXT parity — unverified, and the reference we thought was missing is on disk (found 2026-09-23).**
+  - `src/classes/debugger/renderer/pasm2Disassembler.ts`: mnemonics are corpus-tested against `pnut-ts` v1.55.0 (`tests/disassemblerCorpus.test.ts`), but operand formatting and alignment have never been checked byte-for-byte. The item was recorded only in `DOCs/project-specific/TECHNICAL-DEBT.md` §"ssdbg-parity Sprint — Deferred Items" #2, which never reached this list.
+  - That entry says byte-exact checking waits for "the original Pascal PNut disassembler (unavailable here)". **It is available.** `P2Disassemble` is defined at `/pascal-source/P2_PNut_Public/p2com.asm:1963`, and the same entry already cites it for the context-free result. The operand-text format can be read from there, and so this is a finding for planning to assess: compare our operand text against `P2Disassemble`'s output rules. Whether any gap exists is not yet known.
+
 ### P2 - Floating promises in the Electron main process (raised 2026-08-24, v1.0.4 exit-code fix)
 
 - [ ] **115 unhandled promise statements remain in the Electron main process** —
@@ -39,8 +44,12 @@ gates a release any longer; everything here is post-1.0 work.
 
 ### P2 - The Electron main process's crash handlers mask failures as SUCCESS (raised 2026-08-24)
 
-- [ ] **`electron-main.ts:294-301` answers both `uncaughtException` and `unhandledRejection`
-  with `app.quit()`** — which runs the normal shutdown and exits with `shutdownExitCode`,
+- [~] **FIXED in v1.1.0 (2026-09-29), not yet validated on hardware.** Stephen chose option
+  (a): a new exit code 70 `InternalError` (`src/utils/exitCodes.ts:56`). Both handlers now
+  exit with it, headed and headless (`src/electron-main.ts:289`, `:297-309`). No bench run has
+  deliberately provoked a crash, so it stays `[~]`; the fault-path bench checks (exit 70 = an
+  internal crash) are the validation. Original finding: **`electron-main.ts:294-301` answers
+  both `uncaughtException` and `unhandledRejection` with `app.quit()`** — which runs the normal shutdown and exits with `shutdownExitCode`,
   i.e. **0**. So a genuine crash in the headed process reports success to the shell. This is
   the exact mirror image of the v1.0.4 defect (which reported failure after success), and it
   is in the same contract: `src/utils/exitCodes.ts` promises a launching script can branch
@@ -51,6 +60,54 @@ gates a release any longer; everything here is post-1.0 work.
   "something failed" but misleading about what; (c) adopt the CLI's asymmetric rule —
   loud report, and keep an already-decided status, fail only if nothing was decided yet.
   My lean is (c) plus (a). Needs hardware verification of headed shutdown either way.
+
+### P2 - Bench-verify the fault paths of downloads and runs (moved from task «#101», 2026-11-24)
+
+- [ ] **The four failure exit codes have never been measured on hardware.** Stephen,
+  2026-11-24: the routine version checks did not force these, and normal use never
+  triggers them. The clean-run half is already closed by everyday use: a clean end-marker
+  run exits 0 without the `*** THIS LOG IS INCOMPLETE ***` stamp, and the GUI still opens a
+  port, downloads and does DTR/RTS resets (Stephen's v1.1.0 pass, macOS + Pi, 2026-09-29).
+  Run on the current release, macOS at least, Pi if time allows:
+  1. `--headless -r prog.bin --timeout N`, with N short enough to expire DURING the
+     download: expect exit **124**, not a crash and not exit 1.
+  2. Ctrl-C mid-download: expect exit **0**.
+  3. `--headless -p /dev/nonexistent --timeout 600`: expect an IMMEDIATE exit **1** that
+     names the port-open failure, not a ten-minute wait.
+  4. Unplug the Prop Plug mid-run with `--end-marker` and no `--timeout`: expect exit **1**,
+     a loud `SERIAL PORT FAILED MID-RUN` line and the incomplete-log stamp, not a hang.
+  - Any exit **70** means an internal crash: capture the log. A pass here also validates
+    the `[~]` crash-handler item below.
+  - Mechanisms: memory `teardown-race-deref-class.md`, `linux-bench-is-slow-pi.md`.
+
+### P2 - Does the GUI log lose the end of a run the way headless did? (raised 2026-12-03)
+
+- [ ] **Unaudited: the windowed app's log may drop the last bytes of a run that ends on an
+  end marker.** v1.1.4 fixed seven ways the `--headless` log lost bytes (commit `100dcf4`):
+  1. The chunk that carried the end marker was never written.
+  2. Bytes were dropped once the shutdown began.
+  3. The port close discarded the OS receive buffer.
+  4. Each chunk was decoded as UTF-8 separately, so invalid or split bytes became U+FFFD.
+  5. A close before the log file opened lost what was buffered.
+  6. `DEBUG_END_SESSION` dropped the rest of its chunk.
+  7. A last line with no line ending was not called out.
+
+  Only the headless path (`headlessController.ts`, `headlessFileLogger.ts`) was traced. The
+  windowed path is separate code: `loggerWin.ts` (log file) and `mainWindow.ts` (shutdown,
+  serial close, `--exit-on-end-session`), with the serial read in the worker. It may repeat
+  any of the seven. Most likely: whether the marker's own chunk and the bytes in flight at
+  shutdown reach the log before `UsbSerial.setShuttingDown(true)` and the RX flush in
+  `close()`.
+  - Trace each of the seven against the windowed path. Write a test that fails on any loss
+    found (one chunk holding real output plus the marker; data arriving after the
+    shutdown starts), then fix it.
+  - Hardware check: a GUI run with `--exit-on-end-session`, where the program prints its
+    results and the marker in one burst. Every result line should be in the log file.
+  - Related, not a loss: with `--downloadbaud`, the P2's first output after a download can
+    arrive before the port is switched back to the debug baud, so it is garbled. Applies
+    to headless and windowed runs alike.
+  - Context: the 2026-12-03 headless report and fix are in `CHANGELOG.md` under v1.1.4 and
+    in `tests/headlessTailCapture.test.ts`.
 
 ### P3 - Doc instruments use a PID-named temp file (raised 2026-08-23)
 
@@ -156,91 +213,6 @@ next reader, which is why they are filed rather than forgotten.
 - [ ] **`DEBUGGER*_416BYTE` enum names are misnomers** (`sharedMessagePool.ts:58-65` plus ~10
   call sites). The values are correct; only the names lie. Cosmetic and repo-wide — do as a
   dedicated mechanical rename, never folded into behavioral work.
-
-### ✅ Single-Step Debugger input parity (SSDB input-parity sprint, v1.0.1, 2026-08-12)
-
-Registered here for the next sweep. All sixteen live findings of
-`DOCs/SSDB-INPUT-PARITY-AUDIT-2026-08-12.md` Part B are **closed in code and tests**
-(commits `9da7e46`, `7a5b0a0`); F10 was withdrawn as a false finding. Documentation is
-reconciled: the manual source, the Theory of Operations §8.3, the superseded 2026-05-31
-operation guide, the audit's own Part B, and the changelog.
-
-**Still open in this sprint:** hardware re-certification against Interactive Test Plan v2
-(«#97») — Tests 0–14 in full, because the address-model change touches the Phase-2 window
-request, plus the new Phase D input-command exercises. v1.0.1 is not clear to tag until
-that passes.
-
-This also retires the "hub-heatmap click is not yet wired" note that survived in the manual
-source long after the click shipped (2026-06-03).
-
-### P3 - Documentation-drift instrument findings — CLOSED 2026-09-07
-
-The project has a `DOC_AUDIT_COMMAND` (`scripts/claude/check_doc_claims.sh` +
-`check_doc_counts.sh`, advisory, never a build gate). Fixed on the first run
-(2026-08-12): the `12 window types` claim in `DOCs/IMPLEMENTATION_NOTES.md` (actual: 11 —
-9 displays, the debugger, the logger), and the stale handoff snapshot of the interactive
-test plan, which now names its canonical source.
-
-**The three items left open on that run are now closed.** Re-examined 2026-09-07 while
-bringing the SSDB handoff current; the outcome was that **two of the three were reported by
-a defective instrument, and the third's prescribed fix was wrong.**
-
-**1. ORPHAN candidates: 15 → 4, and the four are honest.** The item proposed teaching the
-instrument to skip Pascal identifiers in `DOCs/pascal-REF/`. That was treating a symptom —
-only four of the fifteen were Pascal identifiers. **Eleven came from one regex defect:** the
-UI-string pattern could begin matching at a *closing* backtick and run through prose into
-the next inline-code span, manufacturing a pipe present in no string. Prose in the FFT and
-PLOT theory docs, `(byte_count << 20)` and `echo $PATH` were all this. Fixed by tokenizing
-backtick spans properly rather than pattern-matching across them; the narrow
-bare-identifier rule was added too, and it is deliberately narrow (anything containing a
-space is still reported, so it cannot hide a real orphan). The remaining four are all one
-class — `|` used as an **operator or grammar metacharacter** (shell pipeline, bitwise OR,
-directive-grammar alternation) rather than as our UI field separator. Four lines a reader
-disposes of in seconds. Accepted as the instrument working as designed; any rule to
-auto-suppress them would guess at intent and could hide a genuine orphan.
-
-**2. Duplicated Pascal excerpts: NOT a finding, and the instrument now says so.** Eleven of
-the fourteen DUPLICATE hits are ```pascal excerpts of `/pascal-source/P2_PNut_Public/` —
-the **v55 parity baseline**, which is version-pinned, bind-mounted read-only, and frozen by
-definition. The DUPLICATE premise (*"two copies will diverge, the only question is when"*)
-is true of maintained prose and **false of verbatim quotes of an unchanging source**. And
-the duplication is load-bearing: each copy sits beside a *different* argument that needs it
-inline — FFT quotes `RateCycle` beside the `vRateCount := vRate - 1` seeding analysis and
-again in the rate-control section; PLOT quotes `BitmapToCanvas` beside the "no buffer swap"
-point; LOGIC beside the `=`-not-`>=` observation. Replacing any of them with a cross-
-reference makes the claim harder to check, which is the opposite of the
-`DELIVERABLE_AUDIENCE` bar for `DOCs/pascal-REF/*`. The instrument now classifies these
-separately and reports them as a one-line count (`SHOW_CITED=1` lists them).
-
-**3. The two SSDB layout diagrams: accepted, and now DECLARED.** This one is our own ASCII,
-not a cited excerpt, so it genuinely can drift. But the prescribed fix — *one canonical copy
-with a link from the other* — **is wrong**, and creating the handoff feed is what proved it:
-`DOCs/manual-source/SINGLE-STEP-DEBUGGER-MANUAL-SOURCE.md` now ships to the docs agent as
-`SINGLE-STEP-DEBUGGER-FEED.md`, and the Theory of Operations does **not** travel with it, so
-a link out of the feed resolves to nothing for its reader. The ToO cannot link out either —
-its copy sits directly above the bit-field sourcing that a parity derivation needs. Both
-documents must carry it. The real hazard was never the duplication, it was *silent*
-divergence, so all four sites now carry a note naming the twin and saying **change one and
-change the other**. Both copies were verified identical on 2026-09-07.
-
-A fourth duplicate, the generic `Element Array:` CLEAR illustration in
-`LOGIC_Theory_of_Operations.md:2444` and `SCOPE_XY_Theory_of_Operations.md:1629`, is
-accepted on the same reasoning: three generic lines in two per-window references that are
-read standalone.
-
-**Two further instrument defects were found and fixed in the same pass**, both surfaced by
-fixing the first: the UI-claim duplicate check was matching markdown table alignment padding
-(`` `  |  ` ``) as a claim, and was comparing adjacent sorted lines without checking the
-path, so **one document containing a claim three times reported itself as a duplicate of
-itself**. That section reported four entries of pure noise and now reports none.
-
-Steady state after this pass: **4 orphan candidates, 3 duplicates, 0 UI-claim duplicates** —
-all reviewed above. `check_doc_counts.sh` additionally reports a window-count COUNT mismatch
-against this file; that is a **known false positive** — it reads the paragraph above
-*describing* that claim being corrected, not asserting it. Correcting the number there would
-make the history wrong. (Phrased without repeating the literal on purpose: an earlier draft
-of this very paragraph quoted it and thereby produced a *second* false positive, which is a
-neat demonstration of why a substring-matching claim checker needs a human read.)
 
 ### P2 - Single-Step Debugger (ssdbgr) — pre-test audit findings (2026-06-16)
 
