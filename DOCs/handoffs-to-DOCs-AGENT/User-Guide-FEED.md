@@ -2,9 +2,10 @@
 
 > ## 📤 HANDOFF SNAPSHOT — not the maintained copy
 >
-> The canonical document is **`DOCs/USER-GUIDE.md`**. Re-snapshotted **2026-11-24** at
-> **v1.1.3**. Its only change from v1.1.2 is the version stamp. The changes since the
-> 2026-09-29 snapshot are the v1.1.2 session-ending rules: `debug(DEBUG_END_SESSION)` ends a
+> The canonical document is **`DOCs/USER-GUIDE.md`**. Re-snapshotted **2026-12-03** at
+> **v1.1.4**. New since v1.1.3: a paragraph in *5. Headless Mode* on what a headless log
+> holds (every byte until the port closes, the 50 ms quiet wait, a last line with no line
+> ending). The changes since the 2026-09-29 snapshot are the v1.1.2 session-ending rules: `debug(DEBUG_END_SESSION)` ends a
 > run in every mode with no option needed, which replaces the old *End-session markers*
 > section with *Ending a session from your program*. The substantive earlier re-snapshot
 > (2026-09-09, v1.0.7: the baud rename and split, and the exit-code contract) is described in
@@ -12,7 +13,7 @@
 >
 > Edit the canonical copy, then re-snapshot. Never edit both.
 
-*Version 1.1.3*
+*Version 1.1.4*
 
 PNut-Term-TS is a cross-platform debug terminal for the Parallax Propeller 2 (P2).
 It interprets the `debug()` output a P2 program emits over a serial (PropPlug/FTDI)
@@ -135,6 +136,13 @@ pnut-term-ts --headless -r test.bin -p P9cektn7 --timeout 60          # exit aft
 Headless runs terminate on a signal (Ctrl+C / SIGTERM), a `--timeout`, an
 `--end-marker`, or `debug(DEBUG_END_SESSION)`, which needs no option (see
 [Command-Line Reference](#command-line-reference)).
+
+The log holds every byte the P2 sent until the port closed, exactly as received. That
+includes the line with the marker and anything that arrived with it or just after it.
+When the run ends, the port stays open until the P2 has been quiet for 50 ms, so output
+already in flight still reaches the log. If the P2 is still sending half a second after
+the run ended, the log says where the capture stopped. If the P2's last line had no line
+ending, it is still logged, and a `[SYSTEM]` line after it says so.
 
 ---
 
