@@ -24,7 +24,7 @@ if (process.versions && process.versions.electron) {
     console.warn('Failed to load Electron in mainWindow.ts:', error);
   }
 }
-import { Context, FEATURE_FLAGS } from '../utils/context';
+import { Context, FEATURE_FLAGS, PropPlugEntry } from '../utils/context';
 import { ensureDirExists, getFormattedDateTime } from '../utils/files';
 import { UsbSerial } from '../utils/usb.serial';
 import { UsbSerialProxy } from '../utils/usbSerialProxy';
@@ -1570,6 +1570,9 @@ export class MainWindow {
     if (this.debugLoggerWindow) {
       this.debugLoggerWindow.logSystemMessage(`BAUD_RATE_SET ${this._serialBaud} baud (${source})`);
     }
+
+    // Before the port exists: the reset on connection fires as it opens.
+    this.applyResetLine(this.getDeviceControlLine());
     try {
       // [#31] Serial I/O is hosted off the main loop in a dedicated Electron UtilityProcess
       // (UsbSerialProxy → serialIoHost), so render work can never starve the driver — the torn-read
@@ -1669,16 +1672,12 @@ export class MainWindow {
       this.updateConnectionStatus(true);
       // Removed startup text - connection status now shown in status bar
 
-      // Load device-specific control line preference
-      this.controlLineMode = this.getDeviceControlLine();
       this.updateControlLineUI();
       this.logMessage(`🔧 Control line mode set to ${this.controlLineMode} for this device`);
 
-      // Initialize downloader with serial port
-      if (!this.downloader) {
-        this.downloader = new Downloader(this.context, openPort);
-        this.logMessage(`* openSerialPort() - Downloader initialized`);
-      }
+      // One downloader per opened port: it keeps the port it is given, and an earlier one is closed
+      this.downloader = new Downloader(this.context, openPort);
+      this.logMessage(`* openSerialPort() - Downloader initialized`);
     }
   }
 
@@ -2413,11 +2412,23 @@ export class MainWindow {
   }
 
   /**
+   * The one place the reset line changes: the toolbar, the signal reset and the open port
+   * all follow it. With --rts the line is RTS whatever is asked for.
+   */
+  private applyResetLine(requested: 'DTR' | 'RTS'): void {
+    const line = this.context.runEnvironment.rtsOverride ? 'RTS' : requested;
+    this.controlLineMode = line;
+    this.context.runEnvironment.controlLine = line;
+    this._serialPort?.setResetLine(line);
+  }
+
+  /**
    * Set the control line mode and update UI
    */
-  private setControlLineMode(mode: 'DTR' | 'RTS'): void {
+  private setControlLineMode(requested: 'DTR' | 'RTS'): void {
     const previousMode = this.controlLineMode;
-    this.controlLineMode = mode;
+    this.applyResetLine(requested);
+    const mode = this.controlLineMode;
 
     this.logMessage(`Control line mode changed from ${previousMode} to ${mode}`);
 
@@ -2431,6 +2442,9 @@ export class MainWindow {
       if (this._serialPort) {
         this._serialPort.setDTR(false).catch(() => {});
         this._serialPort.setRTS(false).catch(() => {});
+        // The first press of a toolbar reset blocks received data until the second; the
+        // button now starts over, so that second press will not come.
+        this._serialPort.setIgnoreFrontTraffic(false);
       }
     }
   }
@@ -3633,15 +3647,7 @@ export class MainWindow {
 
         // Connect to new device
         this.appendLog(`Connecting to ${serialNumber}...`);
-        this._deviceNode = devicePath;
-        this.context.runEnvironment.selectedPropPlug = devicePath;
-        this.context.runEnvironment.selectedPropPlugSerial = serialNumber;
-
-        // Apply device's control line setting
-        const deviceEntry = this.context.getKnownPropPlug(serialNumber);
-        if (deviceEntry) {
-          this.context.runEnvironment.controlLine = deviceEntry.controlLine;
-        }
+        this.selectDevice(devicePath, serialNumber);
 
         // Open the new device
         await this.openSerialPort(devicePath);
@@ -4120,7 +4126,7 @@ export class MainWindow {
                 const devicePath = deviceInfo[0];
                 this.appendLog(`ℹ️ Found PropPlug device: ${devicePath}`);
                 this.appendLog(`   Auto-connecting...`);
-                this._deviceNode = devicePath;
+                this.selectDevice(devicePath, deviceInfo[1]);
                 this.updateStatusBarField('propPlug', `${devicePath} (connecting...)`);
                 await this.openSerialPort(devicePath);
               } else {
@@ -4414,7 +4420,8 @@ export class MainWindow {
       const serialNumber = lineParts[1] || 'unknown';
       return {
         label: `${devicePath} (SN: ${serialNumber})`,
-        value: devicePath // Only the path, not the comma-separated string
+        value: devicePath, // Only the path, not the comma-separated string
+        serialNumber
       };
     });
 
@@ -4443,13 +4450,20 @@ export class MainWindow {
     });
 
     if (result.response > 0) {
-      const selectedPort = portList[result.response - 1].value;
-      this.logConsoleMessage('[MENU] Connecting to port:', selectedPort);
-      await this.connectSerialPort(selectedPort);
+      const selectedPort = portList[result.response - 1];
+      this.logConsoleMessage('[MENU] Connecting to port:', selectedPort.value);
+      await this.connectSerialPort(selectedPort.value, selectedPort.serialNumber);
     }
   }
 
-  private async connectSerialPort(deviceNode: string): Promise<void> {
+  /** Record which device is in use; its saved reset line is looked up by serial number. */
+  private selectDevice(devicePath: string, serialNumber: string | undefined): void {
+    this._deviceNode = devicePath;
+    this.context.runEnvironment.selectedPropPlug = devicePath;
+    this.context.runEnvironment.selectedPropPlugSerial = serialNumber ?? '';
+  }
+
+  private async connectSerialPort(deviceNode: string, serialNumber: string): Promise<void> {
     this.logConsoleMessage('[MENU] Connecting to serial port:', deviceNode);
 
     // Disconnect any existing connection first
@@ -4458,7 +4472,7 @@ export class MainWindow {
     }
 
     // Open the serial port using existing method
-    this._deviceNode = deviceNode;
+    this.selectDevice(deviceNode, serialNumber);
     await this.openSerialPort(deviceNode);
 
     // Update UI to show connected state
@@ -5975,15 +5989,12 @@ export class MainWindow {
     // Pass the current terminal mode values directly from the main process
     // No need for localStorage since we already have these values
     const currentMode = this.terminalMode || 'PST';
-    const currentControlLine = this.controlLineMode || 'DTR';
 
     this.safeExecuteJS(
       `
       (function() {
         const mode = '${currentMode}';
-        const controlLine = '${currentControlLine}';
-        // console.log('[TERMINAL MODE] Using terminal mode values from main process:', { mode, controlLine });
-        return { mode, controlLine };
+        return { mode };
       })();
     `,
       'load terminal mode'
@@ -5991,7 +6002,6 @@ export class MainWindow {
       .then((result) => {
         if (result && typeof result === 'object') {
           this.terminalMode = result.mode as 'PST' | 'ANSI';
-          this.controlLineMode = result.controlLine as 'DTR' | 'RTS';
           this.logMessage(`Terminal mode loaded: ${this.terminalMode}`);
           this.logMessage(`Control line mode: ${this.controlLineMode}`);
 
@@ -6003,16 +6013,14 @@ export class MainWindow {
           // Fallback if script execution failed completely
           console.warn('[TERMINAL MODE] Script execution failed, using fallback defaults');
           this.terminalMode = 'PST';
-          this.controlLineMode = 'DTR';
-          this.logMessage(`Terminal mode set to fallback defaults: ${this.terminalMode}, ${this.controlLineMode}`);
+          this.logMessage(`Terminal mode set to fallback default: ${this.terminalMode}`);
         }
       })
       .catch((error) => {
         console.error('[TERMINAL MODE] safeExecuteJS failed:', error);
         // Ultimate fallback
         this.terminalMode = 'PST';
-        this.controlLineMode = 'DTR';
-        this.logMessage(`Terminal mode set to ultimate fallback: ${this.terminalMode}, ${this.controlLineMode}`);
+        this.logMessage(`Terminal mode set to ultimate fallback: ${this.terminalMode}`);
       });
   }
 
@@ -6279,7 +6287,7 @@ export class MainWindow {
 
           // Update control line mode and UI if needed
           if (this.controlLineMode !== 'DTR') {
-            this.controlLineMode = 'DTR';
+            this.applyResetLine('DTR');
             this.updateControlLineUI();
           }
         }
@@ -6376,7 +6384,7 @@ export class MainWindow {
 
           // Update control line mode and UI if needed
           if (this.controlLineMode !== 'RTS') {
-            this.controlLineMode = 'RTS';
+            this.applyResetLine('RTS');
             this.updateControlLineUI();
           }
 
@@ -7094,9 +7102,16 @@ export class MainWindow {
 
   private showPreferencesDialog(): void {
     if (!this.preferencesDialog) {
-      this.preferencesDialog = new PreferencesDialog(this.mainWindow, this.context, (settings) => {
-        this.applyPreferences(settings);
-      });
+      this.preferencesDialog = new PreferencesDialog(
+        this.mainWindow,
+        this.context,
+        (settings) => this.applyPreferences(settings),
+        (serialNumber) => {
+          if (serialNumber === this.context.runEnvironment.selectedPropPlugSerial) {
+            this.setControlLineMode(this.getDeviceControlLine());
+          }
+        }
+      );
     }
     this.preferencesDialog.show();
   }
@@ -7120,13 +7135,8 @@ export class MainWindow {
 
     // Apply serial port settings
     if (settings.serialPort) {
-      // Apply control line setting (DTR vs RTS)
-      if (settings.serialPort.controlLine && settings.serialPort.controlLine !== this.controlLineMode) {
-        this.logConsoleMessage(
-          `[PREFERENCES] Changing control line from ${this.controlLineMode} to ${settings.serialPort.controlLine}`
-        );
-        this.setControlLineMode(settings.serialPort.controlLine);
-      }
+      // serialPort.controlLine is not applied: the reset line belongs to the device, and
+      // the value here is only the application default.
 
       // Apply default baud rate (will be used for next connection)
       // BUT: Skip if baud rate was set from command line (CLI always wins)
@@ -7448,10 +7458,23 @@ export class MainWindow {
     return `path:${this._deviceNode}`;
   }
 
+  /** The connected device's entry in the known-device list (PropPlug Management), if it has one. */
+  private getConnectedPropPlug(): PropPlugEntry | undefined {
+    const serialNumber = this.context.runEnvironment.selectedPropPlugSerial;
+    return serialNumber ? this.context.getKnownPropPlug(serialNumber) : undefined;
+  }
+
   /**
-   * Get control line preference for current device
+   * Get control line preference for current device. The known-device list decides; the
+   * settings beside the source file are used only for a device that is not on it.
    */
   private getDeviceControlLine(): 'DTR' | 'RTS' {
+    const knownPlug = this.getConnectedPropPlug();
+    if (knownPlug) {
+      this.logMessage(`📋 Using saved ${knownPlug.controlLine} for device ${knownPlug.serialNumber}`);
+      return knownPlug.controlLine;
+    }
+
     const deviceId = this.getCurrentDeviceId();
     const deviceSettings = this.globalSettings.deviceSettings?.[deviceId];
 
@@ -7469,6 +7492,18 @@ export class MainWindow {
    * Save control line preference for current device
    */
   private saveDeviceControlLine(controlLine: 'DTR' | 'RTS'): void {
+    // --rts is for this session only.
+    if (this.context.runEnvironment.rtsOverride) return;
+
+    const knownPlug = this.getConnectedPropPlug();
+    if (knownPlug) {
+      if (knownPlug.controlLine !== controlLine) {
+        this.context.updateKnownPropPlug(knownPlug.serialNumber, { controlLine });
+        this.logMessage(`💾 Saved ${controlLine} preference for device ${knownPlug.serialNumber}`);
+      }
+      return;
+    }
+
     const deviceId = this.getCurrentDeviceId();
 
     // Ensure deviceSettings object exists
@@ -7658,8 +7693,7 @@ export class MainWindow {
   public async resetHardware(): Promise<void> {
     this.logMessage('[SIGNAL] Hardware reset requested via signal');
 
-    // Check which control line is configured (per-device setting)
-    const useRTS = this.context.runEnvironment.controlLine === 'RTS';
+    const useRTS = this.controlLineMode === 'RTS';
 
     if (this._serialPort) {
       // Bind the port ONCE — the pulse below spans a 100 ms await, and a teardown
@@ -7669,10 +7703,10 @@ export class MainWindow {
       try {
         if (useRTS) {
           this.logMessage('[SIGNAL] Resetting hardware via RTS pulse');
-          // Pulse RTS low for 100ms to trigger reset
-          await port.setRTS(false);
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          // Assert RTS (true = LOW) for 100ms, then release it so the P2 can run
           await port.setRTS(true);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await port.setRTS(false);
           this.logMessage('[SIGNAL] RTS reset pulse completed');
 
           // Notify debug windows about the reset
@@ -7681,10 +7715,10 @@ export class MainWindow {
           }
         } else {
           this.logMessage('[SIGNAL] Resetting hardware via DTR pulse');
-          // Pulse DTR low for 100ms to trigger reset
-          await port.setDTR(false);
-          await new Promise((resolve) => setTimeout(resolve, 100));
+          // Assert DTR (true = LOW) for 100ms, then release it so the P2 can run
           await port.setDTR(true);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await port.setDTR(false);
           this.logMessage('[SIGNAL] DTR reset pulse completed');
 
           // Notify debug windows about the reset

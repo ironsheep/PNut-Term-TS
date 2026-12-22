@@ -117,11 +117,14 @@ export class UsbSerial extends EventEmitter {
   private _ignoreFrontTraffic: boolean = false; // Flag to drop incoming data (quiesce/startup control)
   private _closePromise: Promise<void> | null = null; // In-flight close() — makes close idempotent (see close())
   private _usingSyncPort: boolean = false; // true when the transport is the Windows WinSyncPort
+  private _savedResetLine: 'DTR' | 'RTS'; // The line this device resets over; read it through resetLine
 
   constructor(ctx: Context, deviceNode: string) {
     super();
     this.context = ctx;
     this._deviceNode = deviceNode;
+    // Known before the port opens, because the reset on connection fires as it opens.
+    this._savedResetLine = ctx.runEnvironment.controlLine === 'RTS' ? 'RTS' : 'DTR';
     if (this.context.runEnvironment.loggingEnabled) {
       this.logMessage('Spin/Spin2 USB.Serial log started.');
     }
@@ -455,6 +458,16 @@ export class UsbSerial extends EventEmitter {
   public setDownloadBaudRate(baudRate: number): void {
     this._downloadBaud = baudRate;
     this.logConsoleMessage(`[DOWNLOAD BAUD] Set to ${baudRate}`);
+  }
+
+  /** Change the line this device resets over. --rts, when given, still wins. */
+  public setResetLine(line: 'DTR' | 'RTS'): void {
+    this._savedResetLine = line;
+  }
+
+  /** The line every reset uses. A device answers to one line only, never both. */
+  private get resetLine(): 'DTR' | 'RTS' {
+    return this.context.runEnvironment.rtsOverride ? 'RTS' : this._savedResetLine;
   }
 
   /**
@@ -1130,8 +1143,7 @@ export class UsbSerial extends EventEmitter {
         );
       }
       try {
-        // Use RTS instead of DTR if RTS override is enabled
-        if (this.context.runEnvironment.rtsOverride) {
+        if (this.resetLine === 'RTS') {
           this.logChannelDiag(`[P2-HANDSHAKE] reset via RTS (no read in flight)`);
           // FTDI workaround: Toggle twice for proper pulse
           await this.setRts(false); // Ensure we start HIGH
@@ -1542,8 +1554,7 @@ export class UsbSerial extends EventEmitter {
     // [download-owns-reset]
     if (this.context.runEnvironment.resetOnConnection) {
       this.logConsoleMessage(`[USB] Reset on connection enabled - performing DTR/RTS reset`);
-      // Use RTS instead of DTR if RTS override is enabled
-      if (this.context.runEnvironment.rtsOverride) {
+      if (this.resetLine === 'RTS') {
         await this.toggleRTS();
       } else {
         await this.toggleDTR();
@@ -1754,8 +1765,7 @@ export class UsbSerial extends EventEmitter {
     this.logMessage(`* requestP2IDString() - port open (${this._serialPort.isOpen})`);
     await waitMSec(100); // Brief delay for stabilization
 
-    // Use RTS instead of DTR if RTS override is enabled
-    if (this.context.runEnvironment.rtsOverride) {
+    if (this.resetLine === 'RTS') {
       await this.setRts(true);
       await waitMSec(10); // 10ms pulse per spec
       await this.setRts(false);
@@ -1787,8 +1797,7 @@ export class UsbSerial extends EventEmitter {
         // continue with ID effort...
         await waitMSec(250);
 
-        // Use RTS instead of DTR if RTS override is enabled
-        if (this.context.runEnvironment.rtsOverride) {
+        if (this.resetLine === 'RTS') {
           await this.setRts(true);
           await waitMSec(10);
           await this.setRts(false);

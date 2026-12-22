@@ -447,8 +447,22 @@ export class Context {
       const appDefaults = this.getAppDefaults();
       this.logConsoleMessage(`[SETTINGS] App defaults:`, appDefaults);
 
-      const delta = this.calculateDelta(settings, appDefaults);
+      // The known-device list shares this file but is changed only by the PropPlug methods
+      // below; a list in `settings` is the one read at startup.
+      const given: any = { ...settings };
+      delete given.knownPropPlugs;
+
+      const delta = this.calculateDelta(given, appDefaults);
       this.logConsoleMessage(`[SETTINGS] Calculated delta:`, delta);
+
+      // Keep what the file holds that the caller did not give: the device list, and the
+      // settings the Preferences dialog does not show.
+      const saved: any = this.loadUserGlobalSettings() ?? {};
+      for (const key of Object.keys(saved)) {
+        if (!(key in given)) {
+          delta[key] = saved[key];
+        }
+      }
 
       // If no differences, don't create/keep the file
       if (Object.keys(delta).length === 0) {

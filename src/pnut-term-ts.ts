@@ -1114,6 +1114,7 @@ export class DebugTerminalInTypeScript {
         verbose: this.context.runEnvironment.verbose,
         ideMode: this.context.runEnvironment.ideMode,
         rtsOverride: this.context.runEnvironment.rtsOverride,
+        matchVendorOnly: this.context.runEnvironment.matchVendorOnly,
         quiet: this.context.runEnvironment.quiet,
         serialPortDevices: this.context.runEnvironment.serialPortDevices,
         usbTrafficLogging: this.context.runEnvironment.usbTrafficLogging,

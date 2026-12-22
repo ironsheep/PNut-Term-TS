@@ -142,6 +142,7 @@ app.commandLine.appendSwitch('no-sandbox');
   electronContext.runEnvironment.verbose = config.verbose || false;
   electronContext.runEnvironment.ideMode = config.ideMode || false;
   electronContext.runEnvironment.rtsOverride = config.rtsOverride || false;
+  electronContext.runEnvironment.matchVendorOnly = config.matchVendorOnly || false;
   electronContext.runEnvironment.quiet = config.quiet || false;
   electronContext.runEnvironment.serialPortDevices = config.serialPortDevices || [];
   electronContext.runEnvironment.usbTrafficLogging = config.usbTrafficLogging || false;

@@ -134,6 +134,21 @@ No bytes are lost in either case.
   first line-end byte in it**, because debugger framing is armed by the banner. The P2 normally sends
   the banner first; attaching to a program already running would not see one.
 
+### P3 - A damaged user settings file loses the known-device list (raised 2026-12-22)
+
+- [ ] **The user settings file is written in place, and a file that cannot be parsed is read as
+  empty.** If a write is cut short, the next save replaces the file without the device list (names
+  and reset lines) or any other setting. Shape: write a temporary file and rename it over the old
+  one, and refuse to overwrite a file that exists but does not parse. `src/utils/context.ts`:
+  `saveUserGlobalSettings`, `addOrUpdateKnownPropPlug`, `deleteKnownPropPlug`.
+- [ ] **Applying the Preferences dialog drops a setting it does not show when that setting sits inside
+  a group it does show**, such as `logging.maxLogSize`. Whole groups it does not show are kept.
+  Shape: keep the missing keys at every level in `saveUserGlobalSettings`, not only the top one.
+- [ ] **A device switch completed while a download is changing the baud rate would split that download
+  between two ports.** `executeDownload` (`src/classes/mainWindow.ts`) holds the port but reads
+  `this.downloader` after the wait. It needs a close and reopen within a few milliseconds. Shape:
+  hold the downloader next to the port.
+
 ### P3 - Doc instruments use a PID-named temp file (raised 2026-08-23)
 
 - [ ] **`check_doc_claims.sh` writes `/tmp/.doc_orphans.$$` and does not clean it up on

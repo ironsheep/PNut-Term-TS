@@ -83,6 +83,7 @@ export class UsbSerialProxy extends EventEmitter {
       runEnvironment: {
         loggingEnabled: (ctx as any).runEnvironment?.loggingEnabled,
         rtsOverride: (ctx as any).runEnvironment?.rtsOverride,
+        controlLine: (ctx as any).runEnvironment?.controlLine,
         resetOnConnection: (ctx as any).runEnvironment?.resetOnConnection,
         matchVendorOnly: (ctx as any).runEnvironment?.matchVendorOnly,
         // MUST be forwarded: the serial layer runs in this worker, so a flag missing
@@ -310,6 +311,9 @@ export class UsbSerialProxy extends EventEmitter {
   public setDownloadBaudRate(baud: number): void {
     this.cached.downloadBaudRate = baud;
     this.fire('setDownloadBaudRate', baud);
+  }
+  public setResetLine(line: 'DTR' | 'RTS'): void {
+    this.fire('setResetLine', line);
   }
 
   // --- synchronous getters (served from host-pushed cache) ---

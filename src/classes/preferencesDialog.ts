@@ -10,11 +10,18 @@ export class PreferencesDialog {
   private parent: BrowserWindow;
   private context: Context;
   private onSettingsChanged: (settings: any) => void;
+  private onPropPlugChanged: (serialNumber: string) => void;
 
-  constructor(parent: BrowserWindow, context: Context, onSettingsChanged: (settings: any) => void) {
+  constructor(
+    parent: BrowserWindow,
+    context: Context,
+    onSettingsChanged: (settings: any) => void,
+    onPropPlugChanged: (serialNumber: string) => void
+  ) {
     this.parent = parent;
     this.context = context;
     this.onSettingsChanged = onSettingsChanged;
+    this.onPropPlugChanged = onPropPlugChanged;
   }
 
   public show(): void {
@@ -131,6 +138,7 @@ export class PreferencesDialog {
     ipcMain.on('pref-update-propplug', (event, data) => {
       const { serialNumber, friendlyName, controlLine } = data;
       this.context.updateKnownPropPlug(serialNumber, { friendlyName, controlLine });
+      this.onPropPlugChanged(serialNumber);
       // Send updated list back
       const knownPlugs = this.context.getKnownPropPlugs();
       event.reply('pref-propplug-list', {
@@ -142,6 +150,7 @@ export class PreferencesDialog {
 
     ipcMain.on('pref-delete-propplug', (event, serialNumber) => {
       this.context.deleteKnownPropPlug(serialNumber);
+      this.onPropPlugChanged(serialNumber);
       // Send updated list back
       const knownPlugs = this.context.getKnownPropPlugs();
       event.reply('pref-propplug-list', {
