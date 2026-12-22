@@ -7,6 +7,8 @@
 import { Context } from '../utils/context';
 import { getFlashLoaderBin, loadFileAsUint8Array, loadUint8ArrayFailed } from '../utils/files';
 import { ObjectImage } from '../utils/imageUtils';
+import { P1Image, readP1ImageFromFile } from '../utils/p1Image';
+import { P1_LOAD_BAUD } from '../utils/p1Loader';
 import { UsbSerial } from '../utils/usb.serial';
 
 // Console logging control for debugging
@@ -95,6 +97,9 @@ export class Downloader {
     binaryFilespec: string,
     toFlash: boolean
   ): Promise<{ success: boolean; errorMessage?: string }> {
+    const p1Image = readP1ImageFromFile(binaryFilespec, toFlash ? 'EEPROM' : 'RAM');
+    if (p1Image !== null) return this.downloadP1(binaryFilespec, p1Image, toFlash);
+
     this._isDownloading = true;
     this.logMessage(`[DOWNLOAD STATE] isDownloading = true (download starting)`);
 
@@ -273,6 +278,44 @@ export class Downloader {
     } finally {
       this._isDownloading = false;
       this.logMessage(`[DOWNLOAD STATE] isDownloading = false (download complete/failed)`);
+    }
+  }
+
+  /**
+   * The rate the terminal uses for a Propeller 1 program: -b, or 115200. The Serial Baud Rate
+   * preference is for a P2, and its default cannot be told apart from a value the user chose.
+   */
+  public p1RunBaud(): number {
+    const { debugBaudRateFromCLI, debugBaudrate } = this.context.runEnvironment;
+    return debugBaudRateFromCLI && debugBaudrate ? debugBaudrate : P1_LOAD_BAUD;
+  }
+
+  /**
+   * Does not raise isDownloading(): that has received data searched for P2 replies, and all that
+   * arrives during a P1 load is the program's own output.
+   */
+  private async downloadP1(
+    filePath: string,
+    image: P1Image,
+    toEeprom: boolean
+  ): Promise<{ success: boolean; errorMessage?: string }> {
+    if (!image.usable) {
+      return { success: false, errorMessage: `${filePath} is a Propeller 1 image that cannot be loaded: ${image.reason}` };
+    }
+    const result = await this.serialPort.downloadP1({ image: image.payload, toEeprom, runBaud: this.p1RunBaud() });
+    if (result.ok) return { success: true };
+    switch (result.stage) {
+      case 'connect': {
+        const port = this.context.runEnvironment.selectedPropPlug;
+        return { success: false, errorMessage: `${filePath} is a Propeller 1 image; ${result.message} on ${port}` };
+      }
+      case 'run':
+        return {
+          success: false,
+          errorMessage: `The Propeller 1 program is running, but its serial rate could not be set: ${result.message}`
+        };
+      default:
+        return { success: false, errorMessage: `Propeller 1 load failed: ${result.message}` };
     }
   }
 

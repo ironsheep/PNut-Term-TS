@@ -2,10 +2,19 @@
 
 // tests/routerLoggingPerformance.test.ts
 
+import { setFlagsFromString } from 'v8';
+import { runInNewContext } from 'vm';
+
 import { WindowRouter } from '../src/classes/shared/windowRouter';
 import { LogLevel } from '../src/classes/shared/routerLogger';
 import { RouterDiagnostics } from '../src/classes/shared/routerDiagnostics';
 import { SharedMessageType, ExtractedMessage } from '../src/classes/shared/sharedMessagePool';
+
+/** Without this a heap reading includes garbage, and depends on when the last collection ran. */
+function collectGarbage(): void {
+  setFlagsFromString('--expose-gc');
+  runInNewContext('gc')();
+}
 
 /** Build a minimal valid ExtractedMessage for testing. */
 function makeTextMsg(text: string): ExtractedMessage {
@@ -277,8 +286,12 @@ describe('RouterLogger Performance Impact', () => {
   
   describe('Memory Usage', () => {
     it('should maintain stable memory usage', async () => {
+      // What earlier tests left behind is freed only after a turn of the event loop.
+      collectGarbage();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      collectGarbage();
       const initialMemory = process.memoryUsage();
-      
+
       // Generate sustained activity
       for (let batch = 0; batch < 10; batch++) {
         for (let i = 0; i < 100; i++) {
@@ -289,9 +302,10 @@ describe('RouterLogger Performance Impact', () => {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       
+      collectGarbage();
       const finalMemory = process.memoryUsage();
       const heapGrowth = finalMemory.heapUsed - initialMemory.heapUsed;
-      
+
       // Memory growth should be reasonable (less than 10MB for 1000 messages)
       expect(heapGrowth).toBeLessThan(10 * 1024 * 1024);
       

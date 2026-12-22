@@ -21,6 +21,7 @@ import { USBTrafficLogger } from './shared/usbTrafficLogger';
 import { Downloader } from './downloader';
 import { ExitCode, SHUTDOWN_DRAIN_TIMEOUT_MS } from '../utils/exitCodes';
 import { readDebugHeaderFromFile, MAX_VALIDATED_BAUD } from '../utils/p2DebugHeader';
+import { readP1ImageFromFile } from '../utils/p1Image';
 
 export class HeadlessController {
   private context: Context;
@@ -28,6 +29,7 @@ export class HeadlessController {
   private logger: HeadlessFileLogger;
   private usbLogger: USBTrafficLogger | null = null;
   private downloader: Downloader | null = null;
+  private loadingP1: boolean = false;
 
   // Termination control
   private exitCode: number = ExitCode.OK;
@@ -322,6 +324,10 @@ export class HeadlessController {
       return false;
     }
 
+    if (readP1ImageFromFile(filePath, toFlash ? 'EEPROM' : 'RAM') !== null) {
+      return this.downloadP1File(downloader, filePath, toFlash);
+    }
+
     const target = toFlash ? 'FLASH' : 'RAM';
     console.log(`[HEADLESS] Downloading ${filePath} to ${target}...`);
     this.logger.logSystem(`Starting download: ${filePath} to ${target}`);
@@ -398,6 +404,40 @@ export class HeadlessController {
         console.error(`[HEADLESS] Could not set serial baud after download (non-fatal): ${error}`);
         this.logger.logSystem(`Could not set serial baud after download (non-fatal): ${error}`);
       }
+    }
+  }
+
+  /**
+   * Load a Propeller 1 file. The loader sets every rate itself: 115200 for the load, the
+   * program's rate after it, the earlier one if it fails. A rate change here would lose or
+   * garble the program's first output.
+   */
+  private async downloadP1File(downloader: Downloader, filePath: string, toEeprom: boolean): Promise<boolean> {
+    const target = `Propeller 1 ${toEeprom ? 'EEPROM' : 'RAM'}`;
+    console.log(`[HEADLESS] Downloading ${filePath} to ${target}...`);
+    this.logger.logSystem(`Starting download: ${filePath} to ${target}`);
+    this.logger.logSystem(`Serial baud ${downloader.p1RunBaud()} for the Propeller 1 program`);
+    this.loadingP1 = true;
+    try {
+      const result = await downloader.download(filePath, toEeprom);
+      if (result.success) {
+        console.log(`[HEADLESS] Download successful`);
+        this.logger.logSystem(`Download completed successfully: ${filePath}`);
+      } else if (this.isShuttingDown) {
+        // The shutdown closed the port. The chip and the image are not at fault.
+        console.error(`[HEADLESS] Download stopped: the run ended before the load did`);
+        this.logger.logSystem('Download stopped: the run ended before the load did');
+      } else {
+        console.error(`[HEADLESS] Download failed: ${result.errorMessage}`);
+        this.logger.logError(`Download failed: ${result.errorMessage}`);
+      }
+      return result.success;
+    } catch (error) {
+      console.error(`[HEADLESS] Download error: ${error}`);
+      this.logger.logError(`Download error: ${error}`);
+      return false;
+    } finally {
+      this.loadingP1 = false;
     }
   }
 
@@ -491,6 +531,11 @@ export class HeadlessController {
     const port = this.serialPort;
     if (!port) {
       console.warn('[HEADLESS] Cannot reset: serial port not open');
+      return;
+    }
+    if (this.loadingP1) {
+      console.warn('[HEADLESS] Reset ignored: a Propeller 1 load is under way');
+      this.logger.logSystem('Reset ignored: a Propeller 1 load is under way');
       return;
     }
 
