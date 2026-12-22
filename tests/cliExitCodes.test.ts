@@ -16,8 +16,9 @@
  * run with or without hardware attached, and give the same answer either way.
  */
 
-import { spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import { ExitCode } from '../src/utils/exitCodes';
@@ -70,6 +71,7 @@ describe('CLI exit codes reach the shell (the G3 contract)', () => {
       ['--baud above the sane ceiling', ['-b', '25000000']],
       ['-r and -f together', ['-r', 'a.bin', '-f', 'b.bin']],
       ['a download file that does not exist', ['-r', '/nonexistent/nope.bin']],
+      ['an unusable Propeller 1 image', ['-r', path.join(__dirname, 'fixtures', 'p1', 'big33000.binary')]],
       ['an empty --end-marker phrase', ['--headless', '--end-marker', '']],
       ['--end-marker without --headless or --exit-on-end-session', ['--end-marker', 'FOO']]
     ])('%s → 2', async (_label: string, args: string[]) => {
@@ -171,6 +173,20 @@ describe('CLI exit codes reach the shell (the G3 contract)', () => {
       // device. That distinction is the whole reason UsageError is not 1.
       const { code } = await runCli(['-p', 'NO_SUCH_PROPPLUG_XYZZY']);
       expect(code).toBe(ExitCode.PortError);
+    });
+
+    it('a pipe given as the download file is not read while checking the command line', () => {
+      if (process.platform === 'win32') return; // no named pipes in the file system
+      const dir: string = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-pipe-'));
+      const pipe: string = path.join(dir, 'pipe.bin');
+      try {
+        execFileSync('mkfifo', [pipe]);
+        const args: string[] = [CLI, '--headless', '-r', pipe, '-p', 'NO_SUCH_PROPPLUG_XYZZY'];
+        const { status } = spawnSync(process.execPath, args, { timeout: 20_000 }); // null if it waited
+        expect(status).toBe(ExitCode.PortError);
+      } finally {
+        fs.rmSync(dir, { recursive: true });
+      }
     });
 
     it('a bad command line OUTRANKS absent hardware (2 beats 1)', async () => {

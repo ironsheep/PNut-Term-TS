@@ -6,6 +6,7 @@
 'use strict';
 import { Command, CommanderError, Option, type OptionValues } from 'commander';
 import { MAX_SANE_BAUD, MAX_VALIDATED_BAUD } from './utils/p2DebugHeader';
+import { readP1ImageFromFile } from './utils/p1Image';
 
 // TWO rates, TWO ranges, because two different pieces of hardware set the limits.
 //
@@ -40,6 +41,10 @@ const MAX_LOADER_BAUD = 2000000;
 // through. Covering that class would need a "not a standard rate, did you mean…?"
 // WARNING, which is a separate decision and deliberately not made here.
 const MIN_SERIAL_BAUD = 300;
+
+/** What -r and -f try, in order, when the name has no extension. P1 compilers write the last two. */
+const IMAGE_EXTENSIONS = ['.bin', '.binary', '.eeprom'];
+
 import { Context } from './utils/context';
 import { ExitCode } from './utils/exitCodes';
 import os from 'os';
@@ -191,14 +196,43 @@ export class DebugTerminalInTypeScript {
   }
 
   /**
-   * Resolve a download target filename. P2 executables are always `.bin`, so a
-   * name supplied with NO extension gets `.bin` appended (e.g. `myTop` →
-   * `myTop.bin`); a name that already carries any extension is used verbatim.
-   * The caller's fs.existsSync check then reports a clear not-found error on the
-   * resolved (.bin) name if the file is absent.
+   * Choose the file that -r or -f loads, and check it. A name with an extension is used as
+   * typed; without one, the first of .bin, .binary and .eeprom that exists is used.
+   *
+   * @returns what to tell the user once the whole command line has proved good. A missing file or
+   * an unusable Propeller 1 image is recorded as a usage error instead.
    */
-  private resolveBinFilename(name: string): string {
-    return path.extname(name) === '' ? `${name}.bin` : name;
+  private chooseDownloadFile(name: string, toFlash: boolean): string[] {
+    const candidates = path.extname(name) === '' ? IMAGE_EXTENSIONS.map((extension) => name + extension) : [name];
+    const exists = (candidate: string): boolean => fs.existsSync(candidate);
+    const isFolder = (candidate: string): boolean =>
+      fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() ?? false;
+    const file = candidates.find((candidate) => exists(candidate) && !isFolder(candidate)) ?? candidates.find(exists);
+    this.requiresFilename = true;
+    this.context.actions.binFilename = file ?? candidates[0];
+
+    if (file === undefined) {
+      const looked = candidates.length > 1 ? `none of these exist: ${candidates.join(', ')}` : name;
+      this.usageError(
+        `File not found for ${toFlash ? 'FLASH' : 'RAM'} download: ${looked}\n  Please check the file path and try again.`
+      );
+      return [];
+    }
+
+    const p1Memory = toFlash ? 'EEPROM' : 'RAM';
+    const p1Image = readP1ImageFromFile(file, p1Memory);
+    if (p1Image === null) {
+      return [`Downloading [${file}] to ${toFlash ? 'FLASH' : 'RAM'}`];
+    }
+    if (!p1Image.usable) {
+      this.usageError(`${file} is a Propeller 1 image that cannot be loaded: ${p1Image.reason}`);
+      return [];
+    }
+    const messages = [`Downloading [${file}] to Propeller 1 ${p1Memory}`];
+    if (this.context.runEnvironment.downloadBaudRateFromCLI) {
+      messages.push('--downloadbaud does not apply to a Propeller 1, which always loads at 115200');
+    }
+    return messages;
   }
 
   /**
@@ -297,7 +331,7 @@ export class DebugTerminalInTypeScript {
       //.version(`v${this.version}`)
       .usage('[options]')
       .description(`PNut Terminal TS - v${this.version}`)
-      .option('-f, --flash <fileSpec>', 'Download to FLASH and run')
+      .option('-f, --flash <fileSpec>', 'Download to FLASH (P2) or EEPROM (P1) and run')
       .option('-r, --ram <fileSpec>', 'Download to RAM and run')
       // ONE rate serves BOTH roles after a download: the DEBUG output the P2
       // transmits AND plain serial-terminal traffic. It is one UART, so there is
@@ -361,7 +395,7 @@ export class DebugTerminalInTypeScript {
          $ pnut-term-ts                                          # auto-detects and uses USB serial device (if only one connected)
          $ pnut-term-ts -p P9cektn7                              # run using PropPlug on /dev/tty.usbserial-P9cektn7
          $ pnut-term-ts -r myTopfile.bin                         # download to RAM (auto-detects single USB device)
-         $ pnut-term-ts -r myTopfile                             # ".bin" assumed when no extension given (→ myTopfile.bin)
+         $ pnut-term-ts -r myTopfile                             # no extension: uses the first found of .bin, .binary, .eeprom
          $ pnut-term-ts -r myTopfile.bin -p P9cektn7             # download myTopfile.bin to RAM and run
          $ pnut-term-ts --ide                                    # IDE mode (auto-detects single USB device)
          $ pnut-term-ts --ide -p P9cektn7                        # IDE mode for VSCode integration
@@ -660,36 +694,16 @@ export class DebugTerminalInTypeScript {
     // The "Downloading [...]" announcement is HELD until validation passes: we
     // must never tell the user we are downloading and then abort on some other
     // bad parameter.
-    let pendingDownloadMsg: string | null = null;
+    let pendingDownloadMsgs: string[] = [];
 
     if (options.flash && !options.ram) {
       this.context.actions.writeFlash = true;
-      this.requiresFilename = true;
-      this.context.actions.binFilename = this.resolveBinFilename(options.flash);
-
-      // Check if the file exists before proceeding
-      if (!fs.existsSync(this.context.actions.binFilename)) {
-        this.usageError(
-          `File not found for FLASH download: ${this.context.actions.binFilename}\n  Please check the file path and try again.`
-        );
-      } else {
-        pendingDownloadMsg = `Downloading [${this.context.actions.binFilename}] to FLASH`;
-      }
+      pendingDownloadMsgs = this.chooseDownloadFile(options.flash, true);
     }
 
     if (options.ram && !options.flash) {
       this.context.actions.writeRAM = true;
-      this.requiresFilename = true;
-      this.context.actions.binFilename = this.resolveBinFilename(options.ram);
-
-      // Check if the file exists before proceeding
-      if (!fs.existsSync(this.context.actions.binFilename)) {
-        this.usageError(
-          `File not found for RAM download: ${this.context.actions.binFilename}\n  Please check the file path and try again.`
-        );
-      } else {
-        pendingDownloadMsg = `Downloading [${this.context.actions.binFilename}] to RAM`;
-      }
+      pendingDownloadMsgs = this.chooseDownloadFile(options.ram, false);
     }
 
     // ── COMMAND-LINE VALIDATION GATE ────────────────────────────────────────
@@ -702,9 +716,7 @@ export class DebugTerminalInTypeScript {
     }
 
     // Command line is good — now it is honest to say what we are about to do.
-    if (pendingDownloadMsg !== null) {
-      this.context.logger.progressMsg(pendingDownloadMsg);
-    }
+    pendingDownloadMsgs.forEach((message) => this.context.logger.progressMsg(message));
 
     // Show verbose environment info (always show for verbose mode, regardless of shouldAbort)
     if ((options.verbose || options.debug) && !options.quiet) {
@@ -965,12 +977,11 @@ export class DebugTerminalInTypeScript {
         const { HeadlessController } = await import('./classes/headlessController');
 
         // Determine if download is needed
-        const ramFileSpec = options.ram;
-        const flashFileSpec = options.flash;
-        const downloadPath = ramFileSpec || flashFileSpec || undefined;
-        const downloadToFlash = !!flashFileSpec;
+        // The file chosen above, which is not always the name as typed
+        const { binFilename, writeRAM, writeFlash } = this.context.actions;
+        const downloadPath = writeRAM || writeFlash ? binFilename : undefined;
 
-        const controller = new HeadlessController(this.context, downloadPath, downloadToFlash);
+        const controller = new HeadlessController(this.context, downloadPath, writeFlash);
 
         // Start the headless controller (blocks until termination)
         const exitCode = await controller.run();

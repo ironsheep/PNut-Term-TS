@@ -83,6 +83,8 @@ function unusable(reason: string): P1Image {
  */
 export function readP1ImageFromFile(filePath: string, target: P1Target): P1Image | null {
   try {
+    // Reading a pipe would wait for its writer, and take the bytes from the download.
+    if (!fs.statSync(filePath).isFile()) return null;
     return parseP1Image(fs.readFileSync(filePath), target);
   } catch {
     return null;
