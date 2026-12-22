@@ -9,6 +9,8 @@ import { SerialPort } from 'serialport';
 import { waitMSec, waitSec } from './timerUtils';
 import { Context } from './context';
 import { WinSyncPort, ISerialPort } from './winSyncPort';
+import { P1Exchange, P1Link, P1LoadError, P1LoadResult, P1LoadStage } from './p1Exchange';
+import { P1_LOAD_BAUD } from './p1Loader';
 import { EventEmitter } from 'events';
 
 // DIAGNOSTIC: Check which native binding is actually loaded
@@ -272,9 +274,11 @@ export class UsbSerial extends EventEmitter {
 
   /**
    * Change baud rate of active serial port
-   * Uses the update() method which is the proper way to change baud rate on an open port
+   * Uses the update() method which is the proper way to change baud rate on an open port.
+   * If that fails it closes and reopens the port, which can reset the chip: pass
+   * `mayReopen` false to have it reject instead.
    */
-  public async changeBaudRate(newBaudRate: number): Promise<void> {
+  public async changeBaudRate(newBaudRate: number, mayReopen: boolean = true): Promise<void> {
     if (this._serialPort && this._serialPort.isOpen) {
       const oldBaudRate = this._serialPort.baudRate;
       this.logMessage(`* Changing baud rate from ${oldBaudRate} to ${newBaudRate}`);
@@ -318,6 +322,7 @@ export class UsbSerial extends EventEmitter {
         this.logConsoleMessage(`[USB BAUD] Baud rate change complete`);
         return;
       } catch (updateError: any) {
+        if (!mayReopen) throw updateError;
         this.logConsoleMessage(
           `[USB BAUD] update() method failed, falling back to close/reopen: ${updateError.message}`
         );
@@ -894,6 +899,7 @@ export class UsbSerial extends EventEmitter {
   private async reopenPortFresh(opts?: { attachDataListener?: boolean; baud?: number }): Promise<void> {
     const attachData = opts?.attachDataListener !== false; // default true
     if (!this._serialPort) return;
+    this.refuseIfClosed();
     const portPath = this._serialPort.path;
     const baud = opts?.baud || this._serialPort.baudRate || UsbSerial.desiredCommsBaudRate;
     // Channel internals, not run narrative: reopening the handle is a step INSIDE the
@@ -914,6 +920,8 @@ export class UsbSerial extends EventEmitter {
       this.logChannelDiag(`* reopenPortFresh() - close warning (non-fatal): ${closeErr?.message ?? closeErr}`);
     }
 
+    this.refuseIfClosed();
+
     const reopenOptions: any = {
       path: portPath,
       baudRate: baud,
@@ -925,9 +933,6 @@ export class UsbSerial extends EventEmitter {
       hupcl: false // do NOT reset on this reopen
     };
     this._serialPort = this.createPort(reopenOptions);
-    // Fresh handle → fresh close latch. The idempotency guard in close() dedupes concurrent
-    // closes of ONE handle; a new handle must be closable again.
-    this._closePromise = null;
     this._serialPort.on('error', (err) => this.handleSerialError(err.message));
     this._serialPort.on('open', () => this.logMessage(`* reopenPortFresh() - port reopened @ ${baud}`));
     // Only wire the consumer when asked. Leaving it OFF keeps the stream paused so no native
@@ -938,6 +943,18 @@ export class UsbSerial extends EventEmitter {
     await new Promise<void>((resolve, reject) => {
       this._serialPort.open((err) => (err ? reject(err) : resolve()));
     });
+    if (this._closePromise) {
+      await new Promise<void>((resolve) => this._serialPort.close(() => resolve()));
+      this.refuseIfClosed();
+    }
+  }
+
+  /**
+   * close() is final. While a handle is being replaced it finds nothing open to close, so the
+   * replacement has to look for it before, between and after its own steps.
+   */
+  private refuseIfClosed(): void {
+    if (this._closePromise) throw new Error('the port is being closed');
   }
 
   /**
@@ -1215,6 +1232,99 @@ export class UsbSerial extends EventEmitter {
       );
       return false;
     }
+  }
+
+  /**
+   * Load a Propeller 1 image (P1Image.payload) through the boot ROM and start it.
+   *
+   * On success the port is at `runBaud`, and everything the program has sent is delivered as
+   * received data, from its first byte. On failure the port is back at the rate it had. Never
+   * rejects: the result says what failed, and it travels with the reply through the proxy.
+   */
+  public async downloadP1(request: { image: Uint8Array; toEeprom: boolean; runBaud: number }): Promise<P1LoadResult> {
+    if (this._loaderReceive) {
+      return { ok: false, stage: 'connect', message: 'another Propeller 1 load is still running' };
+    }
+    const exchange = new P1Exchange(this.p1Link());
+    this._loaderReceive = (data) => exchange.receive(data);
+    let earlierBaud = 0;
+    let stage: P1LoadStage = 'connect';
+    try {
+      this._latestError = '';
+      await this.waitForPortOpen();
+      await waitMSec(250); // the port may still be changing from its opening rate
+      earlierBaud = this.getCurrentBaudRate();
+      this.logSystemEvent(`Checking ${this._deviceNode} for a Propeller 1`);
+      await exchange.load(request.image, request.toEeprom);
+      stage = 'run';
+      if (request.runBaud !== P1_LOAD_BAUD) await this.changeBaudRate(request.runBaud, false);
+      return { ok: true, stage: 'done', message: 'Propeller 1 program started' };
+    } catch (error: any) {
+      if (error instanceof P1LoadError) stage = error.stage;
+      const message: string = error?.message ?? String(error);
+      this.logSystemEvent(`Propeller 1 load failed (${stage}): ${message}`);
+      const running = stage === 'run';
+      await this.restoreBaudAfterP1(earlierBaud, !running);
+      if (!running) exchange.takeRest(); // the loader's, not a program's
+      return { ok: false, stage, message };
+    } finally {
+      this._loaderReceive = null;
+      const programOutput = exchange.takeRest();
+      if (programOutput.length > 0 && !this._isShuttingDown) this.emit('data', programOutput);
+    }
+  }
+
+  private async restoreBaudAfterP1(baud: number, mayReopen: boolean): Promise<void> {
+    if (baud === 0) return;
+    if (this.p1Interruption() !== null) {
+      UsbSerial.setCommBaudRate(baud); // this port is finished; the next one opens at the earlier rate
+      return;
+    }
+    if (this.getCurrentBaudRate() === baud) return;
+    try {
+      await this.changeBaudRate(baud, mayReopen);
+    } catch (error: any) {
+      this.logSystemEvent(`Could not return to ${baud} baud: ${error?.message ?? error}`);
+    }
+  }
+
+  private p1Interruption(): string | null {
+    if (this._isShuttingDown || this._closePromise) return 'the port is being closed';
+    if (this._latestError) return this._latestError;
+    if (!this._serialPort || !this._serialPort.isOpen) return 'the port was lost';
+    return null;
+  }
+
+  private p1Link(): P1Link {
+    return {
+      reset: async () => {
+        // On every attempt: a rate change begun when the port opened may only now have landed.
+        if (this.getCurrentBaudRate() !== P1_LOAD_BAUD) await this.changeBaudRate(P1_LOAD_BAUD);
+        const drive = (asserted: boolean): Promise<void> =>
+          this.resetLine === 'RTS' ? this.setRts(asserted) : this.setDtr(asserted);
+        let releasedAt = 0;
+        await this.resetWhileReadIdle(async () => {
+          await drive(false); // opening a port may have asserted the line already
+          await waitMSec(5);
+          await drive(true);
+          await waitMSec(25);
+          await drive(false);
+          releasedAt = Date.now();
+        }, 5);
+        return releasedAt;
+      },
+      write: async (bytes) => {
+        await new Promise<void>((resolve, reject) => {
+          this._serialPort.write(bytes, (err) => (err ? reject(err) : resolve()));
+        });
+        // Windows queues a write and blocks in the drain, so drain each piece. Elsewhere the drain
+        // waits off this thread, and waiting for each piece would leave gaps on the wire.
+        if (this.isSyncPort) await this.drain();
+      },
+      drain: () => this.drain(),
+      interrupted: () => this.p1Interruption(),
+      log: (message) => this.logSystemEvent(message)
+    };
   }
 
   public async downloadNoCheck(uint8Bytes: Uint8Array) {

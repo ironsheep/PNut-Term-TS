@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import type { Context } from './context';
 import { UsbSerial } from './usb.serial';
+import type { P1LoadResult } from './p1Exchange';
 
 interface ChecksumStatus {
   verified: boolean;
@@ -280,6 +281,14 @@ export class UsbSerialProxy extends EventEmitter {
   }
   public download(uint8Bytes: Uint8Array, needsP2ChecksumVerify: boolean): Promise<void> {
     return this.call('download', uint8Bytes, needsP2ChecksumVerify);
+  }
+  public downloadP1(request: { image: Uint8Array; toEeprom: boolean; runBaud: number }): Promise<P1LoadResult> {
+    // The host reports a failed load in its result. A rejection means the host itself has gone.
+    return this.call('downloadP1', request).catch((error: any) => ({
+      ok: false,
+      stage: 'connect',
+      message: error?.message ?? String(error)
+    }));
   }
   public downloadNoCheck(uint8Bytes: Uint8Array): Promise<void> {
     return this.call('downloadNoCheck', uint8Bytes);
