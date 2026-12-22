@@ -133,6 +133,7 @@ run_test "tests/extractionSavedPosition.test.ts"
 run_test "tests/resetLineDownload.test.ts"
 run_test "tests/resetLineMainWindow.test.ts"
 run_test "tests/knownPropPlugStore.test.ts"
+run_test "tests/p2ResetSequence.test.ts"
 run_test "tests/loggerCOGWinEndSession.test.ts"
 # §5a sweep (2026-06-01): of 110 unregistered tests/*.test.ts, only these 7 still
 # pass — the other 103 fail at suite-load (import refactored-away/renamed modules,

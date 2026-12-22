@@ -115,6 +115,7 @@ export class UsbSerial extends EventEmitter {
   // waitForPortOpen() already reports). See handleSerialError().
   private _hasOpened: boolean = false;
   private _ignoreFrontTraffic: boolean = false; // Flag to drop incoming data (quiesce/startup control)
+  private _loaderReceive: ((data: Buffer) => void) | null = null; // While set, takes every received byte
   private _closePromise: Promise<void> | null = null; // In-flight close() — makes close idempotent (see close())
   private _usingSyncPort: boolean = false; // true when the transport is the Windows WinSyncPort
   private _savedResetLine: 'DTR' | 'RTS'; // The line this device resets over; read it through resetLine
@@ -222,24 +223,7 @@ export class UsbSerial extends EventEmitter {
 
     // Handle ALL data through raw handler - no parser interference!
     // Parser was corrupting binary data and destroying performance
-    this._serialPort.on('data', (data: Buffer) => {
-      // GUARD: During shutdown, drop all incoming data immediately
-      if (this._isShuttingDown) {
-        return; // Silently ignore - prevents race conditions during app exit
-      }
-
-      // GUARD: During quiesce/startup control, drop incoming data
-      if (this._ignoreFrontTraffic) {
-        return; // Silently drop - system in quiesced state or awaiting reset
-      }
-
-      // FIRST: Check for P2 detection (sets _p2DeviceId)
-      // This MUST happen before emit so detection state is ready before any routing decisions
-      this.checkForP2Response(data);
-
-      // THEN: Emit raw data to MainWindow (preserves binary integrity)
-      this.emit('data', data);
-    });
+    this.attachDataHandler();
 
     // now open the port
     this.logConsoleMessage(`[USB OPEN] Calling serialPort.open() for ${this._deviceNode}`);
@@ -381,24 +365,7 @@ export class UsbSerial extends EventEmitter {
       });
 
       // CRITICAL: Re-attach data handler - this is what receives all serial data!
-      this._serialPort.on('data', (data: Buffer) => {
-        // GUARD: During shutdown, drop all incoming data immediately
-        if (this._isShuttingDown) {
-          return; // Silently ignore - prevents race conditions during app exit
-        }
-
-        // GUARD: During quiesce/startup control, drop incoming data
-        if (this._ignoreFrontTraffic) {
-          return; // Silently drop - system in quiesced state or awaiting reset
-        }
-
-        // FIRST: Check for P2 detection (sets _p2DeviceId)
-        // This MUST happen before emit so detection state is ready before any routing decisions
-        this.checkForP2Response(data);
-
-        // THEN: Emit raw data to MainWindow (preserves binary integrity)
-        this.emit('data', data);
-      });
+      this.attachDataHandler();
 
       // Open the port with new settings
       await new Promise<void>((resolve, reject) => {
@@ -525,7 +492,8 @@ export class UsbSerial extends EventEmitter {
     this.logMessage(`[GARBAGE_CLEAR] Discarding ALL data for ${discardMs}ms`);
 
     // Temporarily store the original data handler
-    const originalHandlers = this._serialPort.listeners('data');
+    const port = this._serialPort;
+    const originalHandlers = port.listeners('data');
 
     // Simple handler: discard everything within the time window
     const garbageHandler = (data: Buffer) => {
@@ -543,8 +511,8 @@ export class UsbSerial extends EventEmitter {
     };
 
     // Replace data handlers temporarily
-    this._serialPort.removeAllListeners('data');
-    this._serialPort.on('data', garbageHandler);
+    port.removeAllListeners('data');
+    port.on('data', garbageHandler);
 
     try {
       // Wait for the discard period - everything within this window is garbage
@@ -552,10 +520,13 @@ export class UsbSerial extends EventEmitter {
 
       this.logMessage(`[GARBAGE_CLEAR] Time window complete. Discarded ${garbageBytes} total bytes`);
     } finally {
-      // Always restore original handlers
-      this._serialPort.removeAllListeners('data');
-      for (const handler of originalHandlers) {
-        this._serialPort.on('data', handler as any);
+      // Restore the original handlers, unless the port was reopened during the window: a new
+      // port gets its reader from whoever opened it, and a second one delivers bytes twice.
+      if (this._serialPort === port) {
+        port.removeAllListeners('data');
+        for (const handler of originalHandlers) {
+          port.on('data', handler as any);
+        }
       }
     }
 
@@ -884,14 +855,26 @@ export class UsbSerial extends EventEmitter {
    * node-serialport arm a native overlapped read (@serialport/stream _read → binding.read).
    * That is exactly what we must NOT have in flight during a P2 reset pulse on Windows, so
    * the download reset deliberately reopens WITHOUT a consumer and calls this only AFTER the
-   * pulse. Extracted so the constructor-time wiring and the reopen paths stay identical.
+   * pulse. Every open and reopen uses this one handler. Attach it once per port: a second
+   * one delivers every byte twice.
    */
   private attachDataHandler(): void {
     this._serialPort.on('data', (data: Buffer) => {
+      // Shutdown drops everything, so nothing races the exit.
       if (this._isShuttingDown) return;
+
+      // A loader that has taken receive gets every byte, and nobody else sees them.
+      if (this._loaderReceive) {
+        this._loaderReceive(data);
+        return;
+      }
+
+      // Quiesced, or awaiting a reset
       if (this._ignoreFrontTraffic) return;
+
+      // P2 detection comes before the emit, so its state is ready for any routing decision.
       this.checkForP2Response(data);
-      this.emit('data', data);
+      this.emit('data', data); // the raw bytes, unparsed
     });
   }
 
@@ -1096,6 +1079,62 @@ export class UsbSerial extends EventEmitter {
   }
 
   /**
+   * Reset the Propeller with no read in flight: quiet the port, run `pulse`, wait `settleMs`,
+   * then bring the reader back, even if the pulse fails. Returns with reads live.
+   *
+   * Quiesced reads are the one property BOTH proven-good references share (PNut's
+   * SerialUnit.pas ResetHardware stops its read thread; SpinTools/jSSC reads on demand only,
+   * so nothing is pending during hwreset). HOW we quiesce depends on the transport, because
+   * they fail differently:
+   *
+   *  - SYNC PORT (Windows): pause() genuinely stops the pump — no ReadFile is in flight, on
+   *    the SAME handle we keep for the rest of the session. Nothing is closed or reopened,
+   *    so nothing can trip the reset line, and the P2 we just loaded is still ours.
+   *  - node-serialport (macOS/Linux): its stream.pause() does NOT stop the native read
+   *    (falsified v0.10.3), so the only reliable quiesce is a FRESH handle with no data
+   *    consumer attached — the stream never enters flowing mode, so no native read is armed.
+   */
+  private async resetWhileReadIdle(pulse: () => Promise<void>, settleMs: number): Promise<void> {
+    const resetBaud = this.getCurrentBaudRate();
+    if (this.isSyncPort) {
+      await this.pauseReads();
+      this.logChannelDiag(`[RESET] sync port: read pump paused for the pulse @ ${resetBaud} (same handle, no reopen)`);
+    } else {
+      await this.reopenPortFresh({ attachDataListener: false, baud: resetBaud });
+      this.logChannelDiag(
+        `[RESET] handle reopened read-idle @ ${resetBaud} (no consumer → no overlapped read armed) isOpen=${
+          this._serialPort ? this._serialPort.isOpen : 'no-port'
+        }`
+      );
+    }
+    try {
+      await pulse();
+      await waitMSec(settleMs);
+    } finally {
+      // SYNC PORT ONLY: purge the driver's RX before reads resume — Pascal ResetHardware does
+      // exactly this. The node-serialport path gets clean buffers for free because it reopened
+      // a fresh handle; we deliberately keep ONE handle, so bytes the pre-reset program emitted
+      // are still queued in the driver and would be taken for the loader's reply. Purge while
+      // reads are still paused, so nothing races in.
+      if (this.isSyncPort) {
+        await new Promise<void>((resolve) => this._serialPort.flush(() => resolve()));
+        this.logChannelDiag(`[RESET] sync port: driver RX purged after the pulse (pre-reset bytes discarded)`);
+      }
+      // The sync port keeps its ORIGINAL consumer (nothing was closed), so re-attaching here
+      // would double-wire 'data' and deliver every chunk twice — the same defect class as the
+      // debugger's double-Phase-1 delivery. Resume the pump instead; only the reopened
+      // node-serialport handle needs a fresh consumer.
+      if (!this.isSyncPort) {
+        this.attachDataHandler();
+      }
+      this.resumeReads();
+      this.logChannelDiag(
+        `[RESET] complete — reads live again (${this.isSyncPort ? 'pump resumed on the same handle' : 'consumer attached to fresh handle'})`
+      );
+    }
+  }
+
+  /**
    * Request P2 version for download — ALWAYS performs the reset sequence.
    *
    * The download OWNS its stabilization: it resets the P2 into its serial loader and sends
@@ -1119,30 +1158,7 @@ export class UsbSerial extends EventEmitter {
       // continue with ID effort...
       await waitMSec(250);
 
-      // Quiesce reads across the reset pulse — the one property BOTH proven-good references
-      // share (PNut's SerialUnit.pas ResetHardware stops its read thread; SpinTools/jSSC reads
-      // on demand only, so nothing is pending during hwreset). HOW we quiesce depends on the
-      // transport, because they fail differently:
-      //
-      //  - SYNC PORT (Windows): pause() genuinely stops the pump — no ReadFile is in flight, on
-      //    the SAME handle we keep for the rest of the session. Nothing is closed or reopened,
-      //    so nothing can trip the reset line, and the P2 we just loaded is still ours.
-      //  - node-serialport (macOS/Linux): its stream.pause() does NOT stop the native read
-      //    (falsified v0.10.3), so the only reliable quiesce is a FRESH handle with no data
-      //    consumer attached — the stream never enters flowing mode, so no native read is armed.
-      const resetBaud = this.getCurrentBaudRate();
-      if (this.isSyncPort) {
-        await this.pauseReads();
-        this.logChannelDiag(`[P2-HANDSHAKE] sync port: read pump paused for the pulse @ ${resetBaud} (same handle, no reopen)`);
-      } else {
-        await this.reopenPortFresh({ attachDataListener: false, baud: resetBaud });
-        this.logChannelDiag(
-          `[P2-HANDSHAKE] reset handle reopened read-idle @ ${resetBaud} (no consumer → no overlapped read armed) isOpen=${
-            this._serialPort ? this._serialPort.isOpen : 'no-port'
-          }`
-        );
-      }
-      try {
+      await this.resetWhileReadIdle(async () => {
         if (this.resetLine === 'RTS') {
           this.logChannelDiag(`[P2-HANDSHAKE] reset via RTS (no read in flight)`);
           // FTDI workaround: Toggle twice for proper pulse
@@ -1162,33 +1178,7 @@ export class UsbSerial extends EventEmitter {
 
           this.logChannelDiag(`[P2-HANDSHAKE] reset via DTR (toggle complete, no read in flight)`);
         }
-        // Let the P2 ROM loader come up while the handle is still read-idle (PNut Sleep(15)).
-        await waitMSec(15);
-      } finally {
-        // SYNC PORT ONLY: purge the driver's RX before reads resume — Pascal ResetHardware does
-        // exactly this. The node-serialport path gets clean buffers for free because it reopened
-        // a fresh handle; we deliberately keep ONE handle, so bytes the pre-reset program emitted
-        // are still queued in the driver and would land in _p2DetectionBuffer after it is cleared,
-        // corrupting the Prop_Ver match. Purge while reads are still paused, so nothing races in.
-        if (this.isSyncPort) {
-          await new Promise<void>((resolve) => this._serialPort.flush(() => resolve()));
-          this.logChannelDiag(`[P2-HANDSHAKE] sync port: driver RX purged after the pulse (pre-reset bytes discarded)`);
-        }
-        // Reads were quiesced across the pulse; bring them back so the Prop_Ver reply and the
-        // ensuing download are received.
-        //
-        // The sync port keeps its ORIGINAL consumer (nothing was closed), so re-attaching here
-        // would double-wire 'data' and deliver every chunk twice — the same defect class as the
-        // debugger's double-Phase-1 delivery. Resume the pump instead; only the reopened
-        // node-serialport handle needs a fresh consumer.
-        if (!this.isSyncPort) {
-          this.attachDataHandler();
-        }
-        this.resumeReads();
-        this.logChannelDiag(
-          `[P2-HANDSHAKE] reset complete — reads live again (${this.isSyncPort ? 'pump resumed on the same handle' : 'consumer attached to fresh handle'})`
-        );
-      }
+      }, 15); // The P2 ROM loader comes up while the handle is still read-idle (PNut Sleep(15))
 
       // Fm Silicon Doc:
       //   Unless preempted by a program in a SPI memory chip with a pull-up resistor on P60 (SPI_CK), the

@@ -134,6 +134,15 @@ No bytes are lost in either case.
   first line-end byte in it**, because debugger framing is armed by the banner. The P2 normally sends
   the banner first; attaching to a program already running would not see one.
 
+### P3 - A discard that overlaps a second download can leave the port with no reader (raised 2026-12-22)
+
+- [ ] **macOS and Linux: nothing more is received until the port is reopened.** `clearGarbageBytes()`
+  (`src/utils/usb.serial.ts`) saves the port's `data` handlers and puts them back 25 ms later. If it
+  starts in the 15 to 30 ms after a download reset has reopened the port with no reader, it saves an
+  empty list, then removes the reader the reset attached meanwhile. It needs the discard after one
+  GUI download to overlap the reset of the next. Found by reading; not reproduced. Likely fix: have
+  the one receive handler do the discarding, so no handler is ever swapped.
+
 ### P3 - A damaged user settings file loses the known-device list (raised 2026-12-22)
 
 - [ ] **The user settings file is written in place, and a file that cannot be parsed is read as
