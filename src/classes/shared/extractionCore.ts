@@ -22,7 +22,7 @@ import { isEndSessionLineHead } from './endSessionSentinel';
  *     `SharedMessagePool` and feeds it the captured USB byte stream at the
  *     original chunk boundaries.
  *
- * The core does simple boundary detection (CR/LF, 0xDB length, 416-byte) and
+ * The core does simple boundary detection (CR/LF, 456-byte debugger packet) and
  * trivial classification (first bytes → MessageType enum), exactly as before.
  * The single-step debugger Phase-3 raw-passthrough state machine
  * (`debuggerTransactionCog`) lives here too.
@@ -46,7 +46,7 @@ const DEFAULT_ENABLE_CONSOLE_LOG = false;
  * Returns true for:
  * - Backtick (0x60) - window command
  * - "C" (0x43) - potential COG message
- * - 0xDB - debugger packet
+ * - 0xDB - full-block character
  * - 0x01-0x10 - PST control sequences
  * Note: 0x00 (NUL) excluded — common in PST text, not a valid message start.
  */
@@ -65,7 +65,7 @@ function looksLikeMessageStart(firstByte: number | undefined): boolean {
     return true;
   }
 
-  // 0xDB - debugger protocol packet
+  // 0xDB - full-block character (code page 437), text drawn as bars and boxes
   if (firstByte === 0xDB) {
     return true;
   }
@@ -101,7 +101,7 @@ function looksLikeTextLineStart(firstByte: number | undefined): boolean {
     return true;
   }
 
-  // 0xDB - debugger protocol packet
+  // 0xDB - full-block character (code page 437), text drawn as bars and boxes
   if (firstByte === 0xDB) {
     return true;
   }
@@ -395,9 +395,8 @@ export class ExtractionCore {
    * NOT trigger the byte-derived window-creation event.
    */
   private emitPhase3Chunk(cog: number, len: number): boolean {
-    const raw = this.buffer.peekAtOffset(0, len);
+    const raw = this.takeWhole(len);
     if (!raw) return false; // defensive — callers guarantee len ≤ getUsedSpace()
-    this.buffer.consume(len);
     const type = (SharedMessageType.DEBUGGER0_PHASE3 + cog) as SharedMessageType;
     const slot = this.messagePool.acquire(raw.length);
     if (!slot) {
@@ -412,8 +411,9 @@ export class ExtractionCore {
   /**
    * Does the ring head look like a debugger Phase-1 header — cog-id byte 0x00-0x07
    * followed by three 0x00 bytes (the COGN long, little-endian)? Peeks (no
-   * consume). Used only inside a debug session to force full-456 Phase-1 framing
-   * over findTextBoundary. Returns false if fewer than 4 bytes are buffered.
+   * consume). Validates every Phase-1 candidate, and inside a debug session forces
+   * full-456 Phase-1 framing over findTextBoundary. Returns false if fewer than 4
+   * bytes are buffered.
    */
   private headLooksLikePhase1Header(): boolean {
     if (this.buffer.getUsedSpace() < 4) return false;
@@ -490,14 +490,37 @@ export class ExtractionCore {
    * valid message start (protects SPRITEDEF binary data with embedded CR/LF).
    * Idle-timeout fix: CR/LF at buffer end waits for idle before treating as EOL
    * (distinguishes "waiting for next USB packet" from "transmission complete").
+   *
+   * This is the only place the read position is saved, and the only place it is settled:
+   * a complete message keeps the position just past it, anything else goes back to the
+   * first byte. scanTextMessage looks ahead by peeking and never saves or restores.
    */
   private findTextBoundary(idleTimeoutExpired: boolean): Uint8Array | null {
-    const buffer = this.buffer;
-    if (!buffer.hasData()) {
+    if (!this.buffer.hasData()) {
       return null;
     }
 
-    buffer.savePosition();
+    this.buffer.savePosition();
+    const message = this.scanTextMessage(idleTimeoutExpired);
+    if (message) {
+      this.buffer.discardPosition();
+    } else {
+      this.buffer.restorePosition();
+    }
+    return message;
+  }
+
+  /** The byte at the ring head, not consumed; undefined if none has arrived. */
+  private peekNextByte(): number | undefined {
+    return this.buffer.peekAtOffset(0, 1)?.[0];
+  }
+
+  /**
+   * Read one text message from the ring head. On success the head is just past the
+   * message. On null the head is wherever the scan stopped: the caller restores it.
+   */
+  private scanTextMessage(idleTimeoutExpired: boolean): Uint8Array | null {
+    const buffer = this.buffer;
     const messageBytes: number[] = [];
     const MAX_TEXT_LENGTH = 65536; // 64KB - matches max message size, supports large SPRITEDEF commands
     let isBacktickMessage = false; // Track for SPRITEDEF binary data protection
@@ -506,7 +529,6 @@ export class ExtractionCore {
       const result = buffer.next();
 
       if (result.status === NextStatus.EMPTY) {
-        buffer.restorePosition();
         return null;
       }
 
@@ -526,15 +548,11 @@ export class ExtractionCore {
       if (result.value === 0x1b && !isBacktickMessage && isEndSessionLineHead(Uint8Array.from(messageBytes))) {
         let terminators = 0;
         while (terminators < 2) {
-          if (!buffer.hasData()) {
-            if (idleTimeoutExpired) {
-              break;
-            }
-            buffer.restorePosition();
+          const peeked = this.peekNextByte();
+          if (peeked === undefined && !idleTimeoutExpired) {
             return null; // the CR LF may still be in transit; wait for it or for idle
           }
-          const peeked = buffer.peekAtOffset(0, 1);
-          if (!peeked || (peeked[0] !== 0x0d && peeked[0] !== 0x0a)) {
+          if (peeked !== 0x0d && peeked !== 0x0a) {
             break;
           }
           messageBytes.push(buffer.next().value!);
@@ -555,172 +573,39 @@ export class ExtractionCore {
         ? (b) => baseBoundary(b) || (b !== undefined && b <= 0x07)
         : baseBoundary;
 
-      // Check for CR (0x0D)
-      if (result.value === 0x0D) {
-        const lfResult = buffer.next();
-        if (lfResult.status === NextStatus.EMPTY) {
-          // CR at end of buffer
-          if (idleTimeoutExpired) {
-            return new Uint8Array(messageBytes);
-          } else {
-            buffer.restorePosition();
-            return null; // Wait for more data
-          }
+      // A CR or LF, alone or as the pair CR LF / LF CR, ends the message only when what
+      // follows can start another one. Otherwise it is data and the scan carries on.
+      if (result.value === 0x0D || result.value === 0x0A) {
+        const pairByte = result.value === 0x0D ? 0x0A : 0x0D;
+        let following = this.peekNextByte();
+        if (following === undefined) {
+          // Single terminator at end of buffer: its other half may still be in transit
+          return idleTimeoutExpired ? new Uint8Array(messageBytes) : null;
         }
 
-        if (lfResult.value === 0x0A) {
-          // CRLF pattern (0x0D 0x0A) - check if followed by valid message/line start
-          buffer.savePosition();
-          const nextByteResult = buffer.next();
-          const nextByte = nextByteResult.status === NextStatus.EMPTY ? undefined : nextByteResult.value;
-
-          if (isValidBoundary(nextByte)) {
-            // Valid EOL - restore position to put back the peeked byte, then return message
-            buffer.restorePosition();
-            messageBytes.push(0x0A);
-            return new Uint8Array(messageBytes);
-          } else {
-            // Not a valid EOL - embedded CR/LF in data, continue accumulating
-            messageBytes.push(0x0A);
-            if (nextByte !== undefined) {
-              messageBytes.push(nextByte);
-            }
-          }
-        } else {
-          // CR not followed by LF - check if CR alone is valid EOL
-          if (isValidBoundary(lfResult.value)) {
-            // CR only is valid EOL - restore to put back the peeked byte
-            buffer.restorePosition();
-            // Re-advance to include CR we found
-            for (let i = 0; i < messageBytes.length; i++) {
-              buffer.next();
-            }
-            return new Uint8Array(messageBytes);
-          } else {
-            // Not a valid EOL - embedded CR in data, continue accumulating
-            messageBytes.push(lfResult.value!);
-          }
-        }
-      }
-      // Check for LF (0x0A)
-      else if (result.value === 0x0A) {
-        const crResult = buffer.next();
-        if (crResult.status === NextStatus.EMPTY) {
-          // LF at end of buffer
-          if (idleTimeoutExpired) {
-            return new Uint8Array(messageBytes);
-          } else {
-            buffer.restorePosition();
-            return null; // Wait for more data
-          }
+        if (following === pairByte) {
+          buffer.next();
+          messageBytes.push(pairByte);
+          following = this.peekNextByte();
         }
 
-        if (crResult.value === 0x0D) {
-          // LFCR pattern (0x0A 0x0D) - check if followed by valid message/line start
-          buffer.savePosition();
-          const nextByteResult = buffer.next();
-          const nextByte = nextByteResult.status === NextStatus.EMPTY ? undefined : nextByteResult.value;
-
-          if (isValidBoundary(nextByte)) {
-            // Valid EOL - restore position to put back the peeked byte, then return message
-            buffer.restorePosition();
-            messageBytes.push(0x0D);
-            return new Uint8Array(messageBytes);
-          } else {
-            // Not a valid EOL - embedded LF/CR in data, continue accumulating
-            messageBytes.push(0x0D);
-            if (nextByte !== undefined) {
-              messageBytes.push(nextByte);
-            }
-          }
-        } else {
-          // LF not followed by CR - check if LF alone is valid EOL
-          if (isValidBoundary(crResult.value)) {
-            // LF only is valid EOL - restore to put back the peeked byte
-            buffer.restorePosition();
-            // Re-advance to include LF we found
-            for (let i = 0; i < messageBytes.length; i++) {
-              buffer.next();
-            }
-            return new Uint8Array(messageBytes);
-          } else {
-            // Not a valid EOL - embedded LF in data, continue accumulating
-            messageBytes.push(crResult.value!);
-          }
+        if (isValidBoundary(following)) {
+          return new Uint8Array(messageBytes);
         }
       }
     }
 
     // Too long (>65536 bytes) - not a text message
-    buffer.restorePosition();
     return null;
   }
 
-  /**
-   * Boundary Detection: DB_PACKET (0xDB + 2-byte length)
-   * Returns message bytes if complete, null if incomplete
-   *
-   * Validation:
-   * - Rejects payloads > 8KB (prevents buffer overflow from corrupted length)
-   * - Verifies all payload bytes available before reading
-   */
-  private findDBPacketBoundary(): Uint8Array | null {
-    const buffer = this.buffer;
-    if (!buffer.hasData()) {
-      return null;
+  /** Consume and return the next `length` bytes, or null (nothing moved) if not all have arrived. */
+  private takeWhole(length: number): Uint8Array | null {
+    const data = this.buffer.peekAtOffset(0, length);
+    if (data) {
+      this.buffer.consume(length);
     }
-
-    buffer.savePosition();
-
-    // Check for 0xDB
-    const dbResult = buffer.next();
-    if (dbResult.status === NextStatus.EMPTY || dbResult.value !== 0xDB) {
-      buffer.restorePosition();
-      return null;
-    }
-
-    // Read 2-byte length (little-endian)
-    const len1 = buffer.next();
-    const len2 = buffer.next();
-
-    if (len1.status === NextStatus.EMPTY || len2.status === NextStatus.EMPTY) {
-      buffer.restorePosition();
-      return null;
-    }
-
-    const length = len1.value! | (len2.value! << 8);
-
-    // VALIDATION: Reject unreasonably large payloads (over 8KB is suspicious for P2)
-    if (length > 8192) {
-      buffer.restorePosition();
-      return null; // Likely corrupted length field
-    }
-
-    // VALIDATION: Verify all payload bytes are available before reading
-    buffer.savePosition();
-
-    // Count available payload bytes
-    for (let i = 0; i < length; i++) {
-      const result = buffer.next();
-      if (result.status === NextStatus.EMPTY) {
-        // Not enough data - restore and return incomplete
-        buffer.restorePosition();
-        return null;
-      }
-    }
-
-    // All bytes available - restore to header end and read them
-    buffer.restorePosition();
-
-    const messageBytes: number[] = [0xDB, len1.value!, len2.value!];
-
-    // Read 'length' bytes of payload
-    for (let i = 0; i < length; i++) {
-      const result = buffer.next();
-      messageBytes.push(result.value!);
-    }
-
-    return new Uint8Array(messageBytes);
+    return data;
   }
 
   /**
@@ -738,59 +623,8 @@ export class ExtractionCore {
    * extracted as a debugger packet, splitting large text messages like SPRITEDEF.
    */
   private find416ByteBoundary(): Uint8Array | null {
-    const buffer = this.buffer;
-    if (!buffer.hasData()) {
-      return null;
-    }
-
-    buffer.savePosition();
-
-    // VALIDATION: Check first byte is 0x00-0x07 (COG ID for debugger packet)
-    const firstByteResult = buffer.next();
-    if (firstByteResult.status === NextStatus.EMPTY) {
-      buffer.restorePosition();
-      return null;
-    }
-
-    const firstByte = firstByteResult.value!;
-    if (firstByte < 0x00 || firstByte > 0x07) {
-      // Not a valid 416-byte debugger packet - restore position
-      buffer.restorePosition();
-      return null;
-    }
-
-    // ENHANCED VALIDATION: Bytes 1-3 must be 0x00 (COG number is little-endian LONG)
-    const byte1Result = buffer.next();
-    const byte2Result = buffer.next();
-    const byte3Result = buffer.next();
-
-    if (byte1Result.status === NextStatus.EMPTY ||
-        byte2Result.status === NextStatus.EMPTY ||
-        byte3Result.status === NextStatus.EMPTY) {
-      buffer.restorePosition();
-      return null;
-    }
-
-    if (byte1Result.value !== 0x00 || byte2Result.value !== 0x00 || byte3Result.value !== 0x00) {
-      // Not a valid debugger packet - bytes 1-3 should be 0x00 for little-endian LONG
-      buffer.restorePosition();
-      return null;
-    }
-
-    // Valid COG ID with proper LONG format - extract the full Phase-1 packet.
-    const messageBytes: number[] = [firstByte, 0x00, 0x00, 0x00];
     const DEBUGGER_SIZE = 456; // 20 longs + 64 CRC words + 124 hub words (authoritative)
-
-    for (let i = 4; i < DEBUGGER_SIZE; i++) {  // Start at 4 since we already read 4 bytes
-      const result = buffer.next();
-      if (result.status === NextStatus.EMPTY) {
-        buffer.restorePosition();
-        return null;
-      }
-      messageBytes.push(result.value!);
-    }
-
-    return new Uint8Array(messageBytes);
+    return this.headLooksLikePhase1Header() ? this.takeWhole(DEBUGGER_SIZE) : null;
   }
 
   // ── Classification ────────────────────────────────────────────────────────
@@ -811,11 +645,6 @@ export class ExtractionCore {
     }
 
     const firstByte = data[0];
-
-    // DB_PACKET: 0xDB
-    if (firstByte === 0xDB) {
-      return SharedMessageType.DB_PACKET;
-    }
 
     // 416-byte debugger packet: 0x00-0x07 (COG ID) with 32-bit LE validation
     if (firstByte >= 0x00 && firstByte <= 0x07 &&
@@ -1018,11 +847,7 @@ export class ExtractionCore {
         const timeSinceLastActivity = this.now() - this.lastBufferActivity;
         const idleTimeoutExpired = timeSinceLastActivity >= ExtractionCore.IDLE_TIMEOUT_MS;
 
-        // Try boundary detection in order of likelihood
-        // 1. DB_PACKET (0xDB prefix)
-        messageData = this.findDBPacketBoundary();
-
-        // 1b. In a debug session, a debugger Phase-1 header at the ring head must
+        // 1. In a debug session, a debugger Phase-1 header at the ring head must
         // be framed as a full 456-byte packet — or WAITED for. Never let
         // findTextBoundary chop the binary Phase-1 at an embedded CR/LF (which it
         // would once the idle timeout expires — e.g. the trailing break at the end
@@ -1032,7 +857,7 @@ export class ExtractionCore {
         // an all-zero 456 block frames here but the renderer's looksLikePhase1
         // discards it as a trailing remnant. Scoped to debug sessions → the 2 Mbaud
         // streaming classifier is untouched.
-        if (!messageData && this.inDebugSession && this.headLooksLikePhase1Header()) {
+        if (this.inDebugSession && this.headLooksLikePhase1Header()) {
           messageData = this.find416ByteBoundary();
           if (!messageData) break; // partial Phase-1 — wait for the rest, don't chop as text
           if (ExtractionCore.isAllZero(messageData)) {
@@ -1067,9 +892,24 @@ export class ExtractionCore {
 
         // Classify message
         const messageType = this.classifyMessage(messageData);
-        if (!messageType) {
+        if (messageType === null) {
           this.logConsoleMessage('Failed to classify message, skipping');
           continue;
+        }
+
+        // A Phase-1 for cog N opens N's break: enter exact Phase-3 framing for N,
+        // starting in AwaitSize (we need N's relayed FIXED size before delimiting).
+        // The Phase3Stage machine (branch above) drains N's exact Phase-3 then
+        // resyncs to awaitingPhase1 — so a second cog's bytes can never bleed in.
+        // This follows from the Phase-1 leaving the ring, so it happens whether the
+        // message is delivered now or stashed below.
+        if (
+          messageType >= SharedMessageType.DEBUGGER0_416BYTE &&
+          messageType <= SharedMessageType.DEBUGGER7_416BYTE
+        ) {
+          this.resetDebugPhase3();
+          this.debugPhase3Cog = messageType - SharedMessageType.DEBUGGER0_416BYTE;
+          this.inDebugSession = true;
         }
 
         // [#30] Pool backpressure (NO DROP): acquire a slot; if the pool is momentarily full,
@@ -1084,22 +924,6 @@ export class ExtractionCore {
 
         // Write message to pool + emit poolId (increments extraction counters)
         this.writeMessageToSlot(slot, messageData, messageType);
-
-        // A Phase-1 for cog N opens N's break: enter exact Phase-3 framing for N,
-        // starting in AwaitSize (we need N's relayed FIXED size before delimiting).
-        // The Phase3Stage machine (branch above) drains N's exact Phase-3 then
-        // resyncs to awaitingPhase1 — so a second cog's bytes can never bleed in.
-        if (
-          messageType >= SharedMessageType.DEBUGGER0_416BYTE &&
-          messageType <= SharedMessageType.DEBUGGER7_416BYTE
-        ) {
-          this.debugPhase3Cog = messageType - SharedMessageType.DEBUGGER0_416BYTE;
-          this.inDebugSession = true;
-          this.p3Stage = Phase3Stage.AwaitSize;
-          this.p3FixedRemaining = 0;
-          this.p3SmartGroup = 0;
-          this.p3GroupLongs = -1;
-        }
 
         extracted++;
       }

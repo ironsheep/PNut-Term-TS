@@ -17,10 +17,13 @@ import { EventEmitter } from 'events';
 
 const ENABLE_CONSOLE_LOG: boolean = false;
 
-// Shared state indices in Int32Array
+// Shared state indices in Int32Array. Only the consumer moves the head and only the
+// producer moves the tail (clear() aside). The buffer is empty when they are equal, which
+// is never ambiguous because the producer always leaves one byte unused. There is
+// deliberately no separate "empty" flag: it could not be updated in the same step as the
+// head or tail, so the two threads could leave it disagreeing with them.
 const HEAD_INDEX = 0;
 const TAIL_INDEX = 1;
-const IS_EMPTY_INDEX = 2;
 
 export enum NextStatus {
   DATA = 'DATA',
@@ -47,7 +50,7 @@ export class SharedCircularBuffer extends EventEmitter {
 
   private readonly bufferSize: number;
   private readonly buffer: Uint8Array; // Data storage (shared)
-  private readonly sharedState: Int32Array; // [head, tail, isEmpty] (shared)
+  private readonly sharedState: Int32Array; // [head, tail] (shared)
 
   // Statistics (not shared - each thread tracks its own)
   private overflowCount: number = 0;
@@ -73,14 +76,13 @@ export class SharedCircularBuffer extends EventEmitter {
     const dataBuffer = new SharedArrayBuffer(bufferSize);
     this.buffer = new Uint8Array(dataBuffer);
 
-    // Create shared state: [head, tail, isEmpty]
-    const stateBuffer = new SharedArrayBuffer(12); // 3 x Int32 (4 bytes each)
+    // Create shared state: [head, tail]
+    const stateBuffer = new SharedArrayBuffer(8); // 2 x Int32 (4 bytes each)
     this.sharedState = new Int32Array(stateBuffer);
 
     // Initialize: empty buffer
     Atomics.store(this.sharedState, HEAD_INDEX, 0);
     Atomics.store(this.sharedState, TAIL_INDEX, 0);
-    Atomics.store(this.sharedState, IS_EMPTY_INDEX, 1); // 1 = empty
 
     SharedCircularBuffer.logConsoleMessage(`[SharedCircularBuffer] Created ${bufferSize} byte shared buffer`);
   }
@@ -200,9 +202,6 @@ export class SharedCircularBuffer extends EventEmitter {
       Atomics.store(this.sharedState, TAIL_INDEX, dataLength - spaceAtEnd);
     }
 
-    // Mark buffer as not empty
-    Atomics.store(this.sharedState, IS_EMPTY_INDEX, 0);
-
     // Update high water mark
     const used = this.getUsedSpace();
     if (used > this.highWaterMark) {
@@ -223,39 +222,30 @@ export class SharedCircularBuffer extends EventEmitter {
    * Thread-safe using Atomics
    */
   public next(): NextResult {
-    // Check if empty atomically
-    const isEmpty = Atomics.load(this.sharedState, IS_EMPTY_INDEX);
-    if (isEmpty === 1) {
-      return { status: NextStatus.EMPTY };
-    }
-
     // Get head and tail atomically
     const head = Atomics.load(this.sharedState, HEAD_INDEX);
     const tail = Atomics.load(this.sharedState, TAIL_INDEX);
+    if (head === tail) {
+      return { status: NextStatus.EMPTY };
+    }
 
     // Read byte at head
     const value = this.buffer[head];
 
     // Advance head atomically
-    const newHead = (head + 1) % this.bufferSize;
-    Atomics.store(this.sharedState, HEAD_INDEX, newHead);
-
-    // Check if buffer is now empty
-    if (newHead === tail) {
-      Atomics.store(this.sharedState, IS_EMPTY_INDEX, 1);
-      // console.log(`[CircularBuffer] 🔄 Buffer went EMPTY (all data consumed)`);
-    }
+    Atomics.store(this.sharedState, HEAD_INDEX, (head + 1) % this.bufferSize);
 
     return { status: NextStatus.DATA, value };
   }
 
   /**
-   * Peek at bytes without consuming (for USB logging, etc.)
-   * Thread-safe read-only operation
+   * Peek at bytes without consuming (for USB logging, look-ahead, etc.)
+   * Thread-safe read-only operation. Returns null unless all of
+   * [offset, offset + length) has arrived.
    */
   public peekAtOffset(offset: number, length: number): Uint8Array | null {
     const available = this.getUsedSpace();
-    if (length > available) {
+    if (offset + length > available) {
       return null; // Not enough data
     }
 
@@ -280,18 +270,13 @@ export class SharedCircularBuffer extends EventEmitter {
    * Check if buffer has data
    */
   public hasData(): boolean {
-    return Atomics.load(this.sharedState, IS_EMPTY_INDEX) === 0;
+    return Atomics.load(this.sharedState, HEAD_INDEX) !== Atomics.load(this.sharedState, TAIL_INDEX);
   }
 
   /**
    * Get current used space (approximate - may change during read)
    */
   public getUsedSpace(): number {
-    const isEmpty = Atomics.load(this.sharedState, IS_EMPTY_INDEX);
-    if (isEmpty === 1) {
-      return 0;
-    }
-
     const head = Atomics.load(this.sharedState, HEAD_INDEX);
     const tail = Atomics.load(this.sharedState, TAIL_INDEX);
 
@@ -309,14 +294,24 @@ export class SharedCircularBuffer extends EventEmitter {
     return this.bufferSize - this.getUsedSpace() - 1; // -1 to prevent head==tail ambiguity
   }
 
-  /**
-   * Save current read position (for backtracking)
-   */
   private savedPositions: number[] = [];
 
+  /**
+   * Save current read position (for backtracking).
+   * Every save must be settled exactly once: restorePosition() to go back to it, or
+   * discardPosition() to keep the bytes read since. A save left behind is what the next
+   * restorePosition() would wrongly return to.
+   */
   public savePosition(): void {
     const head = Atomics.load(this.sharedState, HEAD_INDEX);
     this.savedPositions.push(head);
+  }
+
+  /**
+   * Drop the last saved position without moving: the bytes read since are consumed
+   */
+  public discardPosition(): void {
+    this.savedPositions.pop();
   }
 
   /**
@@ -329,15 +324,6 @@ export class SharedCircularBuffer extends EventEmitter {
 
     const savedHead = this.savedPositions.pop()!;
     Atomics.store(this.sharedState, HEAD_INDEX, savedHead);
-
-    // Update isEmpty flag
-    const tail = Atomics.load(this.sharedState, TAIL_INDEX);
-    if (savedHead === tail) {
-      Atomics.store(this.sharedState, IS_EMPTY_INDEX, 1);
-    } else {
-      Atomics.store(this.sharedState, IS_EMPTY_INDEX, 0);
-    }
-
     return true;
   }
 
@@ -365,14 +351,7 @@ export class SharedCircularBuffer extends EventEmitter {
     if (count > available) return false;
 
     const head = Atomics.load(this.sharedState, HEAD_INDEX);
-    const newHead = (head + count) % this.bufferSize;
-    Atomics.store(this.sharedState, HEAD_INDEX, newHead);
-
-    // Update isEmpty flag
-    const tail = Atomics.load(this.sharedState, TAIL_INDEX);
-    if (newHead === tail) {
-      Atomics.store(this.sharedState, IS_EMPTY_INDEX, 1);
-    }
+    Atomics.store(this.sharedState, HEAD_INDEX, (head + count) % this.bufferSize);
 
     return true;
   }
@@ -383,7 +362,6 @@ export class SharedCircularBuffer extends EventEmitter {
   public clear(): void {
     Atomics.store(this.sharedState, HEAD_INDEX, 0);
     Atomics.store(this.sharedState, TAIL_INDEX, 0);
-    Atomics.store(this.sharedState, IS_EMPTY_INDEX, 1);
     this.savedPositions = [];
 
     SharedCircularBuffer.logConsoleMessage('[SharedCircularBuffer] Buffer cleared');

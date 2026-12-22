@@ -15,7 +15,7 @@ import { SharedMessagePool, SharedMessageType, ExtractedMessage } from '../src/c
  * - Verify messages route to correct destinations based on SharedMessageType
  * - Validate COG-specific routing (COG0-7 messages to specific handlers)
  * - Validate debugger packet routing (DEBUGGER0-7_416BYTE to debugger windows)
- * - Validate DB_PACKET, P2_SYSTEM_INIT, BACKTICK commands routing
+ * - Validate P2_SYSTEM_INIT, BACKTICK commands routing
  * - Ensure proper reference counting and pool cleanup
  * - Verify routing statistics and error handling
  */
@@ -76,15 +76,6 @@ describe('Message Classification and Routing', () => {
       const config = router.getRoutingConfig();
       expect(config[SharedMessageType.DEBUGGER0_416BYTE]).toHaveLength(1);
       expect(config[SharedMessageType.DEBUGGER0_416BYTE]![0].name).toBe('Debugger0');
-    });
-
-    it('should register destination for DB_PACKET', () => {
-      const dbHandler = createDestination('DBHandler');
-      router.registerDestination(SharedMessageType.DB_PACKET, dbHandler);
-
-      const config = router.getRoutingConfig();
-      expect(config[SharedMessageType.DB_PACKET]).toHaveLength(1);
-      expect(config[SharedMessageType.DB_PACKET]![0].name).toBe('DBHandler');
     });
 
     it('should register multiple destinations for same message type', () => {
@@ -236,17 +227,6 @@ describe('Message Classification and Routing', () => {
   });
 
   describe('Special Message Type Routing', () => {
-    it('should route DB_PACKET messages', () => {
-      const dbHandler = createDestination('DBHandler');
-      router.registerDestination(SharedMessageType.DB_PACKET, dbHandler);
-
-      const data = new TextEncoder().encode('\xDBPacket data');
-      createAndRouteMessage(SharedMessageType.DB_PACKET, data);
-
-      expect(routedMessages['DBHandler']).toHaveLength(1);
-      expect(routedMessages['DBHandler'][0].type).toBe(SharedMessageType.DB_PACKET);
-    });
-
     it('should route P2_SYSTEM_INIT messages', () => {
       const initHandler = createDestination('InitHandler');
       router.registerDestination(SharedMessageType.P2_SYSTEM_INIT, initHandler);

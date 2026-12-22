@@ -56,7 +56,7 @@ describe('SerialMessageProcessor Integration', () => {
       handler: (msg) => {
         receivedMessages.push({
           type: msg.type,
-          data: Buffer.from(msg.data).toString(),
+          data: Buffer.from(msg.data).toString('latin1'), // one character per byte
           timestamp: msg.timestamp
         });
       }
@@ -65,7 +65,6 @@ describe('SerialMessageProcessor Integration', () => {
     // Register destinations
     processor.registerDestination(SharedMessageType.TERMINAL_OUTPUT, testDestination);
     processor.registerDestination(SharedMessageType.DEBUGGER0_416BYTE, testDestination);
-    processor.registerDestination(SharedMessageType.DB_PACKET, testDestination);
     processor.registerDestination(SharedMessageType.COG0_MESSAGE, testDestination);
 
     // Listen for log rotations
@@ -96,29 +95,19 @@ describe('SerialMessageProcessor Integration', () => {
     }, 5000);
 
     it('should process multiple message types', async () => {
-      // Send text
       processor.receiveData(Buffer.from('Text message\n'));
-
-      // Send 0xDB protocol message: 0xDB + 2-byte length LE + payload
-      // Payload = 4 bytes → length = 0x04, 0x00 (little-endian)
-      const protocolMsg = Buffer.from([
-        0xDB, 0x04, 0x00,       // Header: marker + 4-byte payload length LE
-        0xAA, 0xBB, 0xCC, 0xDD // Payload
-      ]);
-      processor.receiveData(protocolMsg);
-
-      // Send more text
+      processor.receiveData(Buffer.from('Cog0  Debug message\r\n'));
+      processor.receiveData(Buffer.from([0xdb, 0x04, 0x00, 0xaa, 0xbb, 0xcc, 0xdd, 0x0a])); // non-ASCII terminal bytes
       processor.receiveData(Buffer.from('Another line\n'));
 
-      // Wait for at least 2 text messages (DB_PACKET routing may be unreliable for type=0)
-      await waitForMessages(receivedMessages, 2, 4000);
+      await waitForMessages(receivedMessages, 4, 4000);
 
-      // Text messages always arrive correctly
-      const textMessages = receivedMessages.filter(m => m.type === SharedMessageType.TERMINAL_OUTPUT);
-      expect(textMessages.length).toBe(2);
-      // DB_PACKET (type=0) extraction depends on timing; allow it to arrive but don't require it
-      const dbMessages = receivedMessages.filter(m => m.type === SharedMessageType.DB_PACKET);
-      expect(dbMessages.length).toBeGreaterThanOrEqual(0); // Arrival is timing-dependent
+      expect(receivedMessages.map((m) => [m.type, m.data])).toEqual([
+        [SharedMessageType.TERMINAL_OUTPUT, 'Text message\n'],
+        [SharedMessageType.COG0_MESSAGE, 'Cog0  Debug message\r\n'],
+        [SharedMessageType.TERMINAL_OUTPUT, '\xdb\x04\x00\xaa\xbb\xcc\xdd\n'],
+        [SharedMessageType.TERMINAL_OUTPUT, 'Another line\n']
+      ]);
     });
 
     it('should handle Cog messages', async () => {
@@ -295,25 +284,18 @@ describe('SerialMessageProcessor Integration', () => {
       for (let i = 0; i < 50; i++) {
         // Text message
         processor.receiveData(Buffer.from(`Text ${i}\n`));
-        
-        // Binary protocol message: 0xDB + 2-byte length LE (2) + 2 payload bytes
-        const binary = Buffer.from([
-          0xDB, 0x02, 0x00,       // marker + length=2 LE
-          i & 0xFF, (i >> 8) & 0xFF
-        ]);
-        processor.receiveData(binary);
+        // Bytes outside printable ASCII, then a line end
+        processor.receiveData(Buffer.from([0xdb, 0x80 + i, 0x00, 0xff, 0x0a]));
       }
 
-      // Wait for the 50 text messages (DB_PACKET routing may be timing-dependent)
-      await waitForMessages(receivedMessages, 50, 8000);
+      await waitForMessages(receivedMessages, 100, 8000);
 
-      const textMessages = receivedMessages.filter(m => m.type === SharedMessageType.TERMINAL_OUTPUT);
-      const protocolMessages = receivedMessages.filter(m => m.type === SharedMessageType.DB_PACKET);
-
-      // Text messages always arrive reliably
-      expect(textMessages.length).toBe(50);
-      // DB_PACKET (type=0) may be timing-dependent in the test environment
-      expect(protocolMessages.length).toBeGreaterThanOrEqual(0);
+      const expected: Array<[SharedMessageType, string]> = [];
+      for (let i = 0; i < 50; i++) {
+        expected.push([SharedMessageType.TERMINAL_OUTPUT, `Text ${i}\n`]);
+        expected.push([SharedMessageType.TERMINAL_OUTPUT, `\xdb${String.fromCharCode(0x80 + i)}\x00\xff\n`]);
+      }
+      expect(receivedMessages.map((m) => [m.type, m.data])).toEqual(expected);
     });
 
     it('should maintain low latency under load', async () => {

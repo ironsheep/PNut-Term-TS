@@ -29,8 +29,6 @@ describe('SerialMessageProcessor - Worker Thread Integration', () => {
     receivedMessages = [];
 
     // Register destinations for message types (using current SharedMessageType enum)
-    processor.registerDestination(SharedMessageType.DB_PACKET, createMockDestination('DB_Handler'));
-
     // Register COG message destinations (COG ID embedded in type: COG0-COG7)
     processor.registerDestination(SharedMessageType.COG0_MESSAGE, createMockDestination('COG0_Logger'));
     processor.registerDestination(SharedMessageType.COG1_MESSAGE, createMockDestination('COG1_Logger'));
@@ -137,7 +135,6 @@ describe('SerialMessageProcessor - Worker Thread Integration', () => {
     });
 
     it('should have correct special message type values', () => {
-      expect(SharedMessageType.DB_PACKET).toBe(0);
       expect(SharedMessageType.P2_SYSTEM_INIT).toBe(17);
       expect(SharedMessageType.TERMINAL_OUTPUT).toBe(28);
       expect(SharedMessageType.INVALID_COG).toBe(29);

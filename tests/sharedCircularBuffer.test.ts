@@ -214,6 +214,12 @@ describe('SharedCircularBuffer', () => {
       expect(peeked).toBeNull();
     });
 
+    it('should return null when the range runs past the data, counting the offset', () => {
+      expect(buffer.peekAtOffset(3, 2)).toEqual(new Uint8Array([40, 50]));
+      expect(buffer.peekAtOffset(4, 2)).toBeNull();
+      expect(buffer.peekAtOffset(5, 1)).toBeNull();
+    });
+
     it('should handle peek across wraparound', () => {
       const buffer = new SharedCircularBuffer(10);
 
@@ -292,6 +298,100 @@ describe('SharedCircularBuffer', () => {
 
     it('should return false when no saved position', () => {
       expect(buffer.restorePosition()).toBe(false);
+    });
+
+    it('should discard a saved position and keep the bytes read since', () => {
+      buffer.savePosition();
+      buffer.next(); // Read 1
+      buffer.discardPosition();
+
+      expect(buffer.next().value).toBe(2);
+      expect(buffer.restorePosition()).toBe(false); // Nothing left to go back to
+    });
+  });
+
+  // The writer and the reader are on different threads, so either can run between any two
+  // steps of the other. These run one side in full at each such point of the other.
+  describe('writer and reader interleaved', () => {
+    /** Run `action`, and run `other` right after the `at`-th atomic step inside it. False if there is no such step. */
+    function interleave(action: () => void, other: () => void, at: number): boolean {
+      const realLoad = Atomics.load;
+      const realStore = Atomics.store;
+      let step = 0;
+      let ran = false;
+      let inOther = false;
+      const afterStep = (): void => {
+        if (inOther || ran || step++ !== at) return;
+        ran = true;
+        inOther = true;
+        other();
+        inOther = false;
+      };
+      const load = jest.spyOn(Atomics, 'load').mockImplementation(((a: Int32Array, i: number) => {
+        const v = realLoad(a, i);
+        afterStep();
+        return v;
+      }) as typeof Atomics.load);
+      const store = jest.spyOn(Atomics, 'store').mockImplementation(((a: Int32Array, i: number, x: number) => {
+        const v = realStore(a, i, x);
+        afterStep();
+        return v;
+      }) as typeof Atomics.store);
+      try {
+        action();
+      } finally {
+        load.mockRestore();
+        store.mockRestore();
+      }
+      return ran;
+    }
+
+    function drain(buffer: SharedCircularBuffer, into: number[]): void {
+      // Bounded, so a buffer that wrongly claims to have data fails rather than hangs
+      for (let i = 0; i < 40; i++) {
+        const r = buffer.next();
+        if (r.status !== NextStatus.DATA) return;
+        into.push(r.value!);
+      }
+    }
+
+    it('hides no byte that arrives while the reader takes the last one', () => {
+      const readers: Array<(b: SharedCircularBuffer, into: number[]) => void> = [
+        (b, into) => into.push(b.next().value!),
+        (b, into) => {
+          into.push(b.peekAtOffset(0, 1)![0]);
+          b.consume(1);
+        }
+      ];
+      for (const readOne of readers) {
+        let points = 0;
+        for (let at = 0; ; at++) {
+          const buffer = new SharedCircularBuffer(16);
+          buffer.appendAtTail(new Uint8Array([1]));
+          const got: number[] = [];
+          if (!interleave(() => readOne(buffer, got), () => buffer.appendAtTail(new Uint8Array([2])), at)) break;
+          points++;
+          drain(buffer, got);
+          expect({ at, got }).toEqual({ at, got: [1, 2] });
+          expect(buffer.hasData()).toBe(false);
+        }
+        expect(points).toBeGreaterThan(0);
+      }
+    });
+
+    it('invents no byte when the reader empties it while the writer is appending', () => {
+      let points = 0;
+      for (let at = 0; ; at++) {
+        const buffer = new SharedCircularBuffer(16);
+        buffer.appendAtTail(new Uint8Array([1]));
+        const got: number[] = [];
+        if (!interleave(() => buffer.appendAtTail(new Uint8Array([2])), () => drain(buffer, got), at)) break;
+        points++;
+        drain(buffer, got);
+        expect({ at, got }).toEqual({ at, got: [1, 2] });
+        expect(buffer.hasData()).toBe(false);
+      }
+      expect(points).toBeGreaterThan(0);
     });
   });
 
@@ -391,7 +491,7 @@ describe('SharedCircularBuffer', () => {
       expect(transferables.dataBuffer).toBeInstanceOf(SharedArrayBuffer);
       expect(transferables.stateBuffer).toBeInstanceOf(SharedArrayBuffer);
       expect(transferables.dataBuffer.byteLength).toBe(256);
-      expect(transferables.stateBuffer.byteLength).toBe(12); // 3 x Int32
+      expect(transferables.stateBuffer.byteLength).toBe(8); // 2 x Int32
     });
 
     it('should create buffer from transferables', () => {

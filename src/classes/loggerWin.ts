@@ -1132,15 +1132,6 @@ export class LoggerWindow extends DebugWindowBase {
         this.writeToLog(formatted);
       }
     }
-    // Handle DB_PACKET
-    else if (messageType === SharedMessageType.DB_PACKET) {
-      // DB prefix messages - use same hex format as debugger packets
-      if (actualData instanceof Uint8Array) {
-        const formatted = this.formatDebuggerMessage(actualData);
-        this.appendMessage(formatted, 'debugger-formatted');
-        this.writeToLog(formatted);
-      }
-    }
     // Handle COG messages (COG0-COG7) and P2_SYSTEM_INIT
     else if (
       (messageType >= SharedMessageType.COG0_MESSAGE && messageType <= SharedMessageType.COG7_MESSAGE) ||

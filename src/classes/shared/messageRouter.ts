@@ -47,7 +47,6 @@ export interface RouterStats {
  * - TERMINAL_OUTPUT → Main terminal (blue window) by default
  * - COG_MESSAGE → Individual COG logger windows  
  * - DEBUGGER_416BYTE → COG debugger windows (creates on demand)
- * - DB_PACKET → Protocol handler for 0xDB packets
  * - P2_SYSTEM_INIT → Debug Logger + golden sync processing
  * - BACKTICK_WINDOW → Window command processor
  * - INVALID_COG → Debug Logger with warnings
@@ -283,12 +282,6 @@ export class MessageRouter extends EventEmitter {
 
     // P2_SYSTEM_INIT to debug logger (special COG0 message for golden sync)
     this.registerDestination(SharedMessageType.P2_SYSTEM_INIT, debugLogger);
-
-    // 0xDB packets to debug logger and debugger window
-    this.registerDestination(SharedMessageType.DB_PACKET, debugLogger);
-    if (debuggerWindow) {
-      this.registerDestination(SharedMessageType.DB_PACKET, debuggerWindow);
-    }
 
     // 416-byte debugger packets (DEBUGGER0-DEBUGGER7) to debugger window
     // Note: Only register ONE destination — WindowRouter.routeBinaryMessage() already

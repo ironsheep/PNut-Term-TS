@@ -106,6 +106,34 @@ gates a release any longer; everything here is post-1.0 work.
   - Context: the 2026-12-03 headless report and fix are in `CHANGELOG.md` under v1.1.4 and
     in `tests/headlessTailCapture.test.ts`.
 
+### P2 - Very long messages stop the GUI's extractor (raised 2026-12-22)
+
+- [ ] **A message over 8184 bytes ends the extraction worker; the GUI then shows nothing more.**
+  `scanTextMessage` (`src/classes/shared/extractionCore.ts`) accepts text up to 65536 bytes, but the
+  largest `SharedMessagePool` slot holds 8184, so `writeData` throws inside the worker's loop. Nothing
+  restarts the worker or tells the user: `WorkerExtractor` emits `workerError` and logs only when its
+  console diagnostics are on. Reproduced: one 9000-byte line. A large `SPRITEDEF` or a binary dump
+  can be that long. Headless runs do not use this code.
+- [ ] **65536 bytes with no line end block the extractor for good.** The scan gives up, goes back to
+  the first byte and repeats on every tick, so nothing behind it is ever released. Reproduced with
+  70000 bytes.
+- Fix shape for both: a third size class in the pool for messages up to the text limit, and release a
+  run that reaches the limit instead of giving up. The slot length field is 16 bits, so the limit
+  becomes 65535. `tests/serialMessageProcessorIntegration.test.ts` ("should handle buffer overflow and
+  recover") sends 16384 bytes with no line end and accepts any result; make it exact.
+
+### P3 - Message framing at a read boundary (raised 2026-12-22)
+
+No bytes are lost in either case.
+
+- [ ] **A backtick command is cut in two when a USB read ends just after a CR LF or LF CR inside its
+  data.** That pair at the end of the data ends the message at once, without the 50 ms wait a lone CR
+  or LF gets. Waiting would delay every reply-driven command by up to 50 ms, so it needs a rule that
+  does not.
+- [ ] **A debugger Phase-1 packet that arrives with no `CogN  INIT` banner before it is cut at the
+  first line-end byte in it**, because debugger framing is armed by the banner. The P2 normally sends
+  the banner first; attaching to a program already running would not see one.
+
 ### P3 - Doc instruments use a PID-named temp file (raised 2026-08-23)
 
 - [ ] **`check_doc_claims.sh` writes `/tmp/.doc_orphans.$$` and does not clean it up on

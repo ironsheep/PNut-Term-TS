@@ -13,7 +13,7 @@
  * Internal Implementation (NEW):
  * - Partitions single buffer into two size classes:
  *   - Slots 0-9999: Small pool (128 bytes each) for typical messages
- *   - Slots 10000-10499: Large pool (8192 bytes each) for debugger/DB packets
+ *   - Slots 10000-10499: Large pool (8192 bytes each) for debugger packets and long text
  * - Total: 10500 slots, ~5.2 MB (vs 64 MB with 1000×64KB slots)
  *
  * Thread Safety:
@@ -42,8 +42,6 @@ export interface ExtractedMessage {
 
 // SharedMessageType Enum
 export enum SharedMessageType {
-  DB_PACKET = 0,
-
   // COG messages (COG ID embedded: 0-7)
   COG0_MESSAGE = 1,
   COG1_MESSAGE = 2,
