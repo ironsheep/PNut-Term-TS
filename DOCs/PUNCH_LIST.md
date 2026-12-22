@@ -2,9 +2,10 @@
 
 Tracking items that need attention before or shortly after release.
 
-Last swept: **2026-11-24** (SSDB input-parity sprint closeout: the certified sprint section
-and the closed doc-drift findings moved to `DOCs/plans/archive/PUNCH-LIST-2026-11-24-archive.md`).
-Previous sweep: 2026-07-27, `DOCs/plans/archive/PUNCH-LIST-2026-07-27-archive.md`.
+Last swept: **2026-12-21** (SSDB disassembly-parity sprint closeout: the operand-text item and
+the headless end-marker item moved to `DOCs/plans/archive/PUNCH-LIST-2026-12-21-archive.md`).
+Previous sweeps: 2026-11-24, `DOCs/plans/archive/PUNCH-LIST-2026-11-24-archive.md`;
+2026-07-27, `DOCs/plans/archive/PUNCH-LIST-2026-07-27-archive.md`.
 
 **v1.1.4 is the current release.** The `🚦 GATES 1.0.0` program is complete — G1–G7 all closed — and the
 roster, with each gate's closure record, is preserved in that archive. Nothing on this list
@@ -23,10 +24,6 @@ gates a release any longer; everything here is post-1.0 work.
 - [ ] **LOGIC RANGE bus-waveform rendering — CONFIRMED real parity gap (audit 2026-06-14); needs NEW drawing code.**
   - Parse parity complete (`isRange`/`busWidth` tagged), but the renderer has NO bus path: `drawChannelFromSamples` only draws a 1-bit high/low trace (`invSample = 1 - samples[i]`), so a RANGE bus shows as N stacked 1-bit lines instead of one multi-bit value (bus-band) waveform. Fix = a new bus-waveform draw branch (logic-analyzer bus band with value crossings).
   - Not exercised by fig-06 (single-bit channels only). **Demo written:** `REF-NO-COMMIT/WIndow ISSUES/fig-11-logic-range/` (DRAFT, needs compile-check).
-
-- [~] **FIXED in code 2026-11-24 (v1.1.3 candidate, commits `6938e11` + `54efaf7`), awaiting a hardware look against PNut.** The disassembler is now a one-for-one port of `P2Disassemble` (p2com.asm `_disassemble`), and the rows are drawn per `DebuggerUnit.pas:1484-1535`. Validation: Test Plan v2 Test 0 step 4 and Test 4 steps 6–7, side by side with PNut. Original finding: **SSDB disassembler operand-TEXT parity — unverified, and the reference we thought was missing is on disk (found 2026-09-23).**
-  - `src/classes/debugger/renderer/pasm2Disassembler.ts`: mnemonics are corpus-tested against `pnut-ts` v1.55.0 (`tests/disassemblerCorpus.test.ts`), but operand formatting and alignment have never been checked byte-for-byte. The item was recorded only in `DOCs/project-specific/TECHNICAL-DEBT.md` §"ssdbg-parity Sprint — Deferred Items" #2, which never reached this list.
-  - That entry says byte-exact checking waits for "the original Pascal PNut disassembler (unavailable here)". **It is available.** `P2Disassemble` is defined at `/pascal-source/P2_PNut_Public/p2com.asm:1963`, and the same entry already cites it for the context-free result. The operand-text format can be read from there, and so this is a finding for planning to assess: compare our operand text against `P2Disassemble`'s output rules. Whether any gap exists is not yet known.
 
 ### P2 - Floating promises in the Electron main process (raised 2026-08-24, v1.0.4 exit-code fix)
 
@@ -240,7 +237,6 @@ silently. They are still not exercised in CI, which is what keeps them on this l
 
 ### P3 - Nice to Have / Future
 
-- [ ] **Headless mode: debug() output end-marker matching** — User report suggested it doesn't work, but our line reassembly fix should handle it. Need to verify with actual debug() program on hardware.
 - [ ] **GUI: "binary data 5 bytes" display** — User reported seeing raw binary instead of decoded debug text. Needs reproduction with logs to determine if routing/classification issue.
 
 - [ ] **Shared `SmoothShape` rounded-shape utility (refactor opportunity)** — Pascal's `SmoothShape` (anti-aliased rounded rect/ellipse) is reimplemented ad-hoc via `Canvas2D roundRect + fill/stroke` in at least four places: `debugPlotWin.ts:2544`, `debugScopeXyWin.ts:1424`, `debugBitmapWin.ts:1472`, and (added by the SSDB Visual Parity sprint) `DebuggerRenderer.ts` `drawBox`. No shared helper exists. Opportunity to extract a single shared `smoothShape()` util (e.g. into `src/classes/shared/`) and refactor these windows onto it. Deferred from the SSDB Visual Parity sprint (kept local per final-release surgical posture); broad re-test surface → do as a dedicated refactor. (Raised by Stephen 2026-06-20.)

@@ -20,11 +20,12 @@
 > Tests 0–14 and Phase D. It is recorded in each item's PNut-term-ts row and in the summary
 > matrix. The historical `**Status:**` lines are left as they were.
 >
-> **Re-check owed after the disassembly-parity change (2026-11-24, after that certification).**
+> **The disassembly-parity change (2026-11-24, after that certification) is accepted.**
 > The disassembly pane now matches PNut v55's own disassembler and row drawing: columns,
 > effects, operand style, and the PC bar under the text only. The address breakpoint is now
 > a yellow highlight, not a red dot. **Test 0 step 4** and **Test 4 steps 6–7** were rewritten
-> for it and must be re-run on hardware against PNut. The rest of the certification stands:
+> for it. Stephen accepted them on 2026-12-21 on users' hardware use since v1.1.3, with no
+> side-by-side run against PNut. The rest of the certification stands:
 > the change touches only how rows are drawn, not what is fetched or stepped.
 >
 > **Purpose**: Validate the single-step debugger against real P2 hardware. Tests run
@@ -381,7 +382,7 @@ low registers (`count`/`limit`) as you step; R-key and click both reset the list
 | 3 | **Ctrl+mouse wheel** | Scrolls by 4 instructions per tick (vs 1 without Ctrl). |
 | 4 | **Shift+mouse wheel** | Scrolls by 16 instructions per tick. |
 | 5 | **Left-click** in disassembly box | Returns to PC-follow (*dmPC*). Disassembly snaps back to show PC. |
-| 6 | **Right-click** on a disassembly line | Toggles address breakpoint at that line. A translucent **yellow highlight** covers that line's instruction text (Pascal `cName` at 64/255; there is no red marker). ADDR button highlights in button panel. |
+| 6 | **Right-click** on a disassembly line | Toggles address breakpoint at that line. A translucent **yellow highlight** covers that line's instruction text (Pascal `cName` at 64/255, `DebuggerUnit.pas:1533-1535`; there is no red marker). ADDR button highlights in button panel. |
 | 7 | Right-click same line again | Breakpoint clears. The yellow highlight disappears. ADDR button dims. |
 | 8 | Click on the **REG heat strip** (left side) at a spot roughly ⅓ of the way down | Disassembly locks to cog space (*dmCog*), and **the register you clicked lands in the MIDDLE of the window, not on the top line** — count 8 lines down from the top and that is the register under your click, ±1. Note the top-line address; step 8a re-uses it. |
 | 8a | Click the **very bottom pixel** of the REG strip | Top line reads **`R-1F0`** exactly. It must not run past `$1F0`, and must not wrap to `R-000`. |

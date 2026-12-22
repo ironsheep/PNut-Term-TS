@@ -91,7 +91,7 @@ reported as out of diff scope rather than passing quietly.
 
 | Feed | Snapshot | Current as of |
 |---|---|---|
-| 1. `SingleStep-Debugger-Interactive-Test-Plan.md` | **2026-11-24** | **v1.1.3** (plan v2 certified on hardware 2026-11-24; Test 0 step 4 and Test 4 steps 6–7 rewritten for the disassembly-parity change, re-check owed) |
+| 1. `SingleStep-Debugger-Interactive-Test-Plan.md` | **2026-11-24** | **v1.1.3** (plan v2 certified on hardware 2026-11-24; Test 0 step 4 and Test 4 steps 6–7 rewritten for the disassembly-parity change; accepted 2026-12-21 on users' hardware use) |
 | 1a. `SINGLE-STEP-DEBUGGER-FEED.md` | **2026-11-24** | **v1.1.3** (*Disassembly View* now describes rows exactly as PNut v55 writes and draws them) |
 | 2. `User-Guide-FEED.md` | **2026-12-03** | **v1.1.4** (*5. Headless Mode* says what a headless log holds; v1.1.2: `debug(DEBUG_END_SESSION)` ends a run in every mode, *Ending a session from your program* replaces *End-session markers*) |
 | 3. `LOGGING-STANDARDS-FEED.md` | **2026-09-09** | **v1.0.7** |

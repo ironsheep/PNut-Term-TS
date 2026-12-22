@@ -78,6 +78,22 @@ const CASES: Array<[number, number, string, string]> = [
   [0xFD9FFFF8, 0x404, pnut('', 'jmp', '#$00400'), 'jmp #h0'],
   [0xFEBFFFF4, 0x408, pnut('', 'loc', 'pb,#$00400'), 'loc pb,#h0'],
   [0xFD800400, 0x40C, pnut('', 'jmp', '#\\$00400'), 'jmp #\\h0'],
+  // One case for each operand handler the cases above do not reach. Two handlers are
+  // unreachable in PNut v55: no da_ins row uses do_s, and do_s_pin's one row (akpin)
+  // sits after wrpin's, which matches first (see the akpin case above).
+  [0xF9AA0012, 0x000, pnut('', 'setr', '$100,$012'), 'do_ds: setr $100,$12'],
+  [0xF9C04020, 0x000, pnut('', 'decod', '$020'), 'do_ds_single: decod $20 (register S equal to D is omitted)'],
+  [0xF9C44020, 0x000, pnut('', 'decod', '$020,#$020'), 'do_ds_single: decod $20,#$20 (immediate S is printed)'],
+  [0xFA0E0205, 0x000, pnut('', 'mul', '$101,#$005', 'wz'), 'do_dsz: mul $101,#5 wz'],
+  [0xFA7CA13D, 0x000, pnut('', 'wmlong', '$050,ptra[-3]'), 'do_ds_ptr: wmlong $50,ptra[-3]'],
+  [0xFA94600A, 0x000, pnut('', 'rqpin', '$030,#$00A', 'wc'), 'do_dsc: rqpin $30,#10 wc'],
+  [0xFB1C815F, 0x000, pnut('', 'popa', '$040', 'wcz'), 'do_dcz: popa $40 wcz'],
+  [0xFB4C15FE, 0x010, pnut('', 'callpa', '#$00A,#00F'), 'do_ls_branch: callpa #10,#c15 (cog target, no $)'],
+  [0xFBCC0005, 0x500, pnut('', 'jint', '#00518'), 'do_s_branch: jint #h518 (hub target, no $)'],
+  [0xFC6E4761, 0x000, pnut('', 'pusha', '#$123'), 'do_lx: pusha #$123'],
+  [0xFCF821F8, 0x000, pnut('', 'coginit', '#$010,ptra', 'wc'), 'do_lsc: coginit #$10,ptra wc'],
+  [0xFD63FA34, 0x000, pnut('', 'getptr', 'outb'), 'do_d: getptr outb'],
+  [0xFD6C146F, 0x000, pnut('', 'modz', '_z', 'wz'), 'do_dz_modz: modz _z wz'],
 ];
 
 describe('PNut disassembly text — exact strings (p2com.asm _disassemble)', () => {
