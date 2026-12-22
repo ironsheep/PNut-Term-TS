@@ -480,6 +480,7 @@ export class MainWindow {
       // owner's. (Replaces the old single-owner signalDebuggerPhase3Done close,
       // now a dead no-op removed in §10.) Then reset every open debugger window.
       this.serialProcessor.signalDebuggerReset();
+      this.windowRouter.forgetTerminalLine();
       for (const key of Object.keys(this.displays)) {
         const w = this.displays[key];
         if (w instanceof DebugDebuggerWindow) w.broadcastReset();
@@ -6764,6 +6765,8 @@ export class MainWindow {
         } else {
           this.logConsoleMessage(`[DOWNLOAD] Already at download baud rate ${downloadBaudRate}, no switch needed`);
         }
+
+        this.windowRouter.forgetTerminalLine();
 
         // Rotate log before download
         if (this.debugLoggerWindow) {

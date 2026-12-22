@@ -18,6 +18,7 @@
 //      its own queue.
 
 import { LoggerWindow } from '../src/classes/loggerWin';
+import { SharedMessageType } from '../src/classes/shared/sharedMessagePool';
 import { makeLoggerFixture, sentDisplayLines, LoggerFixture } from './fixtures/loggerWindowFixture';
 
 jest.mock('electron', () => ({
@@ -64,6 +65,99 @@ describe('LoggerWindow — getting the last lines onto the screen', () => {
       logger['queueForDisplay'](`line ${i}`, 'cog-message');
     }
   }
+
+  describe('terminal text that arrives in parts of a line', () => {
+    const receive = (text: string): void =>
+      logger.processTypedMessage(SharedMessageType.TERMINAL_OUTPUT, Uint8Array.from(Buffer.from(text, 'latin1')));
+    const receiveCog = (text: string): void =>
+      logger.processTypedMessage(SharedMessageType.COG0_MESSAGE, Uint8Array.from(Buffer.from(text, 'latin1')));
+    beforeEach(() => {
+      logger['logFile'] = fixture.writeStream;
+      logger['logFileReady'] = true;
+      logger['writeBuffer'] = [];
+      fixture.writeStream.write.mockClear();
+    });
+    const shown = (): [string, boolean][] =>
+      sentDisplayLines(fixture.browserWindow).map((line: any) => [line.message, line.continuesLine === true]);
+
+    it('continues the line already sent to the window', () => {
+      receive('Name? ');
+      logger['processBatch']();
+      receive('Ada');
+      receive('\r\n');
+      receive('next\r\n');
+      logger['processBatch']();
+      expect(shown()).toEqual([
+        ['Name? ', false],
+        ['Ada\r\n', true],
+        ['next\r\n', false]
+      ]);
+      expect(logger['lineBuffer']).toEqual(['Name? Ada\r\n', 'next\r\n']);
+    });
+
+    it('starts a new line after a cog line, an application note or a cleared window', () => {
+      receive('one');
+      receiveCog('Cog0  x\r\n');
+      receive('two');
+      logger.logSystemMessage('note');
+      receive('three');
+      logger.clearOutput();
+      receive('four');
+      logger['processBatch']();
+      expect(shown()).toEqual([['four', false]]);
+      expect(logger['lineBuffer']).toEqual(['four']);
+      const log = [...fixture.writeStream.write.mock.calls.map((call: any[]) => call[0]), ...logger['writeBuffer']].join('');
+      const at = '[2026-08-14T12:00:00.000Z] ';
+      expect(log).toContain(`${at}one\n${at}Cog0  x\n${at}two\n${at}[SYSTEM] note\n${at}three\n\n=== Output Cleared`);
+      expect(log.endsWith(`${at}four`)).toBe(true);
+    });
+
+    it('a line with control codes ends its log entry too', () => {
+      receive('beep\x07\r\n');
+      receive('next\r\n');
+      expect(logger['writeBuffer'].join('')).toMatch(/\] beep<BELL><CR><LF>\n\[[^\]]+\] next\n$/);
+    });
+
+    it('a cursor position that looks like a line ending does not end the line', () => {
+      receive('col\x0e\x0a');
+      receive('x\r\n');
+      expect(logger['writeBuffer'].join('')).toMatch(/\] col<SETX:10>x\n$/);
+      expect(logger['lineBuffer']).toEqual(['col<SETX:10>x\r\n']);
+    });
+
+    it('a display redrawn in place for ever does not grow one line for ever', () => {
+      const frame = '.'.repeat(1000);
+      for (let i = 0; i < 200; i++) receive(frame);
+      const lines = logger['lineBuffer'];
+      expect(lines.length).toBe(4);
+      expect(lines.join('')).toBe(frame.repeat(200));
+      const log = [...fixture.writeStream.write.mock.calls.map((call: any[]) => call[0]), ...logger['writeBuffer']].join('');
+      expect(log.replace(/\[2026[^\]]*\] |\n/g, '')).toBe(frame.repeat(200));
+      expect(log.match(/\n/g)).toHaveLength(3);
+    });
+
+    it('text that arrives while a reopened window loads is shown once', () => {
+      logger['rendererReady'] = false;
+      receive('Name? ');
+      receive('Ada\r\n');
+      logger['rendererReady'] = true;
+      logger['replayBufferedLines']();
+      logger['processBatch']();
+      expect(shown().slice(1)).toEqual([['Name? Ada\r\n', false]]);
+    });
+
+    it('never joins the notice about lines not shown', () => {
+      receive('start ');
+      logger['processBatch']();
+      receive('end');
+      logger['displaySheddedLines'] = 5;
+      logger['processBatch']();
+      expect(shown().slice(1)).toEqual([
+        [expect.stringContaining('5 line(s) not shown'), false],
+        ['end', false]
+      ]);
+    });
+  });
 
   describe('shutdown flush', () => {
     // NORMAL — the defect: more than one batch's worth must survive shutdown.

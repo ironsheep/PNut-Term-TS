@@ -4,7 +4,7 @@
 down the commit instead.
 **Computers:** macOS, Windows, Raspberry Pi. Each exercise is run on all three unless it says otherwise.
 **Hardware:** one Propeller 1 board with a 5 MHz crystal and one Propeller 2 board, each with its USB
-serial adapter. An RTS-only adapter if there is one.
+serial adapter. There is no RTS-only adapter.
 **Time:** the commands themselves run for about 10 minutes per computer. Swapping boards and reading
 logs comes on top, and has not been measured.
 
@@ -12,7 +12,7 @@ logs comes on top, and has not been measured.
 |---|---|
 | P1 board and adapter | *(waiting for Stephen)* |
 | P2 board and adapter | |
-| RTS-only adapter, or "none" | |
+| RTS-only adapter | none (Stephen, 2026-12-22) |
 | Commit or version tested | |
 
 Every exercise here needs hardware. What the container can check was run before this visit; see
@@ -216,6 +216,25 @@ pnut-term-ts -p $P1 -r burst.binary --exit-on-end-session
 
 macOS ☐ pass ☐ fail  Windows ☐ pass ☐ fail  Pi ☐ pass ☐ fail
 
+### 7a. A prompt is shown before its line ends
+
+*Stephen's decision, 2026-12-22.* Watch the terminal: the program takes 10 seconds.
+
+```
+pnut-term-ts -p $P1 -r prompt.binary --exit-on-end-session
+```
+
+- **Expected:** `Enter a number: ` appears at once and waits for 5 seconds. Then `42` appears on the same
+  line. After 5 more seconds the app closes by itself, with exit code 0. The log has `Enter a number: 42` on
+  one line, and `END_SESSION`.
+- **A failure means:**
+  - The prompt appears only together with `42`: text without a line ending is still held back.
+  - `42` is on a line of its own, in the terminal, the log window or the log file.
+  - The app stays open: the end marker was not seen, because its line has no ending.
+- **Evidence:** `logs/debug_*.log`
+
+macOS ☐ pass ☐ fail  Windows ☐ pass ☐ fail  Pi ☐ pass ☐ fail
+
 ---
 
 ## P1 and P2 both attached
@@ -289,24 +308,21 @@ macOS ☐ pass ☐ fail  Windows ☐ pass ☐ fail  Pi ☐ pass ☐ fail
 
 ## An RTS adapter
 
-### 12. The saved RTS line is used by a download
+### 12. The saved control line reaches a download
 
-*Plan §8 step 6; §5.* Needs an adapter that resets the chip with RTS.
+*Plan §8 step 6; §5.* There is no RTS-only adapter, so a load through RTS stays **unverified on hardware** and
+open on the punch list. A Prop Plug still shows that the saved setting is used: it resets with DTR, so with
+RTS saved a download must fail. One computer is enough.
 
-1. In **Preferences → PropPlug Management**, set the adapter to **RTS**, save, and quit.
-2. Without `--rts`, on a P1: `pnut-term-ts --headless -p <adapter> -r count.binary --end-marker`
-3. Without `--rts`, on a P2: `pnut-term-ts --headless -p <adapter> -r p2burst.bin --end-marker`
+1. In **Preferences → PropPlug Management**, set the P1's Prop Plug to **RTS**, save, and quit.
+2. `pnut-term-ts --headless -p $P1 -r count.binary --end-marker`
+3. Set the plug back to **DTR**, save, and quit. Run the command again.
 
-- **Expected:** both load, exit code 0.
-- **A failure means:** `no Propeller 1 answered`, or `No Propeller v2 device found`: the saved line did not
-  reach the download. Run it again with `--rts`. If that works, the fault is ours; if not, suspect the adapter.
+- **Expected:** step 2 fails with `no Propeller 1 answered`, exit code 3. Step 3 loads, exit code 0.
+- **A failure means:** step 2 loads: the saved line did not reach the download. This needs an adapter that
+  resets with DTR only; if yours connects both lines, skip the exercise.
 
 ☐ pass ☐ fail on: ____________
-
-**No such adapter?** Write "none" here: ____ . The saved RTS line is then **unverified on hardware**, and
-stays open on the punch list. A Prop Plug set to RTS is not a substitute for a pass, but it is worth two
-minutes: with the plug saved as **RTS**, exercise 1 must fail with `no Propeller 1 answered`, which shows the
-setting reached the download. Set it back to **DTR** afterwards.
 
 ---
 

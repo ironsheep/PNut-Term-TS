@@ -147,6 +147,67 @@ test('a marker in plain terminal output ends the run, and its line is in the log
   expect(window.shutdownExitCode).toBe(0);
 });
 
+test.each([
+  ['with no line ending', ['results\r\nEND_SESSION'], 'END_SESSION'],
+  ['cut in two by a pause', ['results\r\nEND_', 'SESSION\r\n'], 'END_SESSION'],
+  ['cut in two, late in a long line', [`results\r\n${'.'.repeat(300)}END_SES`, 'SION'], `${'.'.repeat(300)}END_SESSION`]
+])('a marker in plain terminal output %s ends the run', async (_name, reads, line) => {
+  await open();
+  for (const read of reads) {
+    receive(read);
+    await sleep(150);
+  }
+  await shutdownStarted();
+  await window.shutdownPromise;
+  expect((await log()).lines).toEqual(['results', line]);
+  expect(window.shutdownExitCode).toBe(0);
+});
+
+test.each([
+  ['on two lines', (): void => receive('\r\n')],
+  ['with a cog line between them', (): void => receive('Cog0  x\r\n')],
+  ['with a reset between them', (): void => void window.serialProcessor.onDTRReset()]
+])('the halves of a marker phrase %s do not end the run', async (_name, between) => {
+  await open();
+  receive('END_');
+  await sleep(150);
+  between();
+  await sleep(150);
+  receive('SESSION\r\n');
+  await sleep(150);
+  expect(window.shutdownPromise).toBeUndefined();
+});
+
+test('a prompt is in the terminal and the log before its line ends, and its answer joins it', async () => {
+  await open();
+  receive('Enter a number: ');
+  await sleep(400);
+  expect(window.pstGrid[0].join('').trimEnd()).toBe('Enter a number:');
+  const [name] = fs.readdirSync(folder).filter((file) => file.endsWith('.log'));
+  expect(fs.readFileSync(path.join(folder, name), 'latin1')).toMatch(/\] Enter a number: $/);
+
+  receive('42\r\nthanks\r\nName? ');
+  await sleep(150);
+  receive('Cog0  busy\r\nAda\r\n');
+  await sleep(150);
+  receive(MARKER);
+  await shutdownStarted();
+  await window.shutdownPromise;
+  expect(window.pstGrid.slice(0, 3).map((row: string[]) => row.join('').trimEnd())).toEqual([
+    'Enter a number: 42',
+    'thanks',
+    'Name? Ada'
+  ]);
+  expect((await log()).lines).toEqual([
+    'Enter a number: 42',
+    'thanks',
+    'Name? ',
+    'Cog0  busy',
+    'Ada',
+    'Cog0  END_SESSION'
+  ]);
+});
+
 test('output arriving in later reads is in the log, to a last line with no ending', async () => {
   await open();
   receive(`Cog0  one\r\n${MARKER}`);

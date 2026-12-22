@@ -19,6 +19,8 @@ PNut-Term-TS downloads to a Propeller 1 and serves as its terminal.
   that exists, and the `Downloading` line names it
 - **`--exit-on-end-session`**: the end-marker phrase also works in plain text a program
   prints, not only in `debug()` messages
+- **Prompts in the GUI**: text with no line ending, such as `Enter a number: `, appears as
+  soon as the program pauses. Before, it stayed hidden until its line ended
 
 ### Bug Fixes
 

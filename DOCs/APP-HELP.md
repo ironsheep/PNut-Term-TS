@@ -514,8 +514,7 @@ pnut-term-ts --headless -r test.bin --end-marker  # headless, exit on end-sessio
 `debug(DEBUG_END_SESSION)` always ends the session and closes the application, in every
 mode and with no option; the log shows it as `Cog0  <END_SESSION>`. The options above add a
 *text* marker on top of that, found in `debug()` messages and in plain text the program
-prints. With `--exit-on-end-session`, end the marker's line with a carriage return or line
-feed: the app acts on complete lines.
+prints.
 
 A headless log holds every byte the P2 sent until the port closed, exactly as received,
 including the marker line and output that was still arriving when the run ended. A last
@@ -547,7 +546,8 @@ which chip a file is for from its content, never from its name; `.bin`, `.binary
   and the **Serial Baud Rate** preference do not apply. To listen to a P1 that is already
   running, without a download, pass `-b 115200`.
 - A full 32 KB image takes about 8 seconds to send, and longer to EEPROM.
-- The app shows text when its line ends, so a prompt with no line ending is not shown.
+- A prompt with no line ending appears as soon as the program pauses. What it prints next
+  continues the same line.
 - A damaged or unsuitable image is refused with its reason. On the command line that is exit
   code `2`.
 

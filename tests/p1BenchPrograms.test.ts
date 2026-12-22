@@ -27,9 +27,9 @@ const FIXTURES = path.join(__dirname, 'fixtures', 'p1');
 const read = (name: string): Buffer => fs.readFileSync(path.join(FIXTURES, name));
 const source = (name: string): string => read(name).toString('latin1');
 
-const P1_PROGRAMS = ['count', 'big32k', 'burst'];
-const SOURCES = ['serial_out.spin', 'count.spin', 'big32k.spin', 'burst.spin', 'p2burst.spin2'];
-const IMAGES = ['count.binary', 'big32k.binary', 'burst.binary', 'p2burst.bin'];
+const P1_PROGRAMS = ['count', 'big32k', 'burst', 'prompt'];
+const SOURCES = ['serial_out.spin', 'count.spin', 'big32k.spin', 'burst.spin', 'prompt.spin', 'p2burst.spin2'];
+const IMAGES = ['count.binary', 'big32k.binary', 'burst.binary', 'prompt.binary', 'p2burst.bin'];
 
 /** The value a source gives a constant, underscores allowed. */
 function constant(name: string, text: string): number {
@@ -95,6 +95,7 @@ describe('what each program prints', () => {
     // Data is stored ahead of code, and strings in the code with it
     ['big32k.binary', ['big image complete\r\nEND_SESSION\r\n\0', 'big image started\r\n\0']],
     ['burst.binary', ['result \0', ' pass\r\n\0', 'END_SESSION\r\n\0', 'after marker \0', 'burst complete\r\n\0']],
+    ['prompt.binary', ['prompt started\r\n\0', 'Enter a number: \0', '42\r\n\0', 'END_SESSION\0']],
     ['p2burst.bin', ['result ', ' pass', 'END_SESSION', 'after marker ', 'burst complete']]
   ])('%s holds its text, in stored order',(name, texts) => {
     const image = read(name).toString('latin1');

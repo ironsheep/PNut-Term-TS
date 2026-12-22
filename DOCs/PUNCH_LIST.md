@@ -106,7 +106,17 @@ gates a release any longer; everything here is post-1.0 work.
   - Context: the 2026-12-03 headless report and fix are in `CHANGELOG.md` under v1.1.4 and
     in `tests/headlessTailCapture.test.ts`.
 
+### P2 - The saved RTS line is unverified on hardware (raised 2026-12-22)
+
+- [ ] **No download has been run on an adapter that resets with RTS.** v1.2.0 makes a download and the
+  startup reset use the line saved in PropPlug Management. Tests cover it, but Stephen has no RTS-only
+  adapter. To close it, on such an adapter saved as **RTS** and without `--rts`: a P1 and a P2 download
+  must both load, with exit code 0. A user with one could run it.
+
 ### P2 - Very long messages stop the GUI's extractor (raised 2026-12-22)
+
+Stephen, 2026-12-22: stays here, not in v1.2.0, because it is uncommon.
+
 
 - [ ] **A message over 8184 bytes ends the extraction worker; the GUI then shows nothing more.**
   `scanTextMessage` (`src/classes/shared/extractionCore.ts`) accepts text up to 65536 bytes, but the
@@ -114,9 +124,9 @@ gates a release any longer; everything here is post-1.0 work.
   restarts the worker or tells the user: `WorkerExtractor` emits `workerError` and logs only when its
   console diagnostics are on. Reproduced: one 9000-byte line. A large `SPRITEDEF` or a binary dump
   can be that long. Headless runs do not use this code.
-- [ ] **65536 bytes with no line end block the extractor for good.** The scan gives up, goes back to
-  the first byte and repeats on every tick, so nothing behind it is ever released. Reproduced with
-  70000 bytes.
+- [ ] **65536 bytes with no line end and no pause block the extractor while they keep coming.** The scan
+  gives up, goes back to the first byte and repeats on every tick. Plain text is released at the first
+  50 ms pause; a display command or cog line that long is held for good. Reproduced with 70000 bytes.
 - Fix shape for both: a third size class in the pool for messages up to the text limit, and release a
   run that reaches the limit instead of giving up. The slot length field is 16 bits, so the limit
   becomes 65535. `tests/serialMessageProcessorIntegration.test.ts` ("should handle buffer overflow and

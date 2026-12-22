@@ -251,6 +251,45 @@ describe('log window autoscroll — the end-of-run tail', () => {
   // The scrollback preference was INERT: the renderer stored it in
   // `maxScrollbackLines` and read it nowhere, while a hardcoded 1500 did the actual
   // trimming. These assert it now governs, which is the whole point of the setting.
+  describe('the rest of a line already shown', () => {
+    const send = (h: Harness, ...lines: [string, boolean?][]): void =>
+      h.ipc(
+        'append-messages-batch',
+        lines.map(([message, continuesLine]) => ({ message, type: 'cog-message', timestamp: '', continuesLine }))
+      );
+    const shown = (): (string | null)[] =>
+      Array.from(document.getElementById('output')!.children, (line) => line.textContent);
+
+    it('joins it, in the same frame or a later one', () => {
+      const h = mountLogger();
+      send(h, ['Name? ']);
+      h.settle();
+      send(h, ['Ada', true], ['next '], ['line', true]);
+      h.settle();
+      expect(shown()).toEqual(['Name? Ada', 'next line']);
+    });
+
+    it('is a line of its own when the window has been cleared', () => {
+      const h = mountLogger();
+      send(h, ['Name? ']);
+      h.settle();
+      h.ipc('clear-output', undefined);
+      send(h, ['Ada', true]);
+      h.settle();
+      expect(shown()).toEqual(['Ada']);
+    });
+
+    it('does not join the notice about lines not shown', () => {
+      const h = mountLogger();
+      h.ipc('set-scrollback-lines', 100);
+      const lines = Array.from({ length: 100 }, (_, i): [string, boolean?] => [`line ${i}`, i === 0]);
+      send(h, ['dropped'], ...lines);
+      h.settle();
+      expect(shown()).toHaveLength(100);
+      expect(shown()[0]).toBe('line 0');
+    });
+  });
+
   describe('scrollback preference governs how far back you can scroll', () => {
     let h: Harness;
 

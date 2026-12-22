@@ -568,9 +568,8 @@ match), so `debug("DEBUG_END_SESSION")` works too. `--end-marker "PHRASE"` subst
 own phrase. Without one of those options, text is never treated as a marker.
 
 The phrase works in `debug()` messages and in plain text the program prints, so a
-Propeller 1 program can end a run too. With `--exit-on-end-session`, end the marker's line
-with a carriage return or line feed: the app acts on complete lines. A phrase inside a
-backtick display command does not end a GUI run.
+Propeller 1 program can end a run too. A phrase inside a backtick display command does not
+end a GUI run.
 
 ### Propeller 1 programs
 PNut-Term-TS downloads Propeller 1 programs and then acts as their terminal, in the GUI and
@@ -603,8 +602,8 @@ names the chip and memory chosen, for example
   own rate). The app cannot tell which chip is attached, and otherwise listens at the
   preference's rate.
 - **A full 32 KB image takes about 8 seconds to send.** Writing it to EEPROM adds to that.
-- **Text appears when its line ends.** In the GUI, a prompt with no line ending, such as
-  `Enter a number: `, is not shown until the program sends one. `--headless` logs it.
+- **A prompt with no line ending**, such as `Enter a number: `, appears as soon as the
+  program pauses. What it prints next continues the same line.
 - **A damaged or unsuitable image is refused with its reason**: cut short, wrong checksum,
   too big for the chip's 32 KB, or, with `-f`, holding data past the first 32 KB. On the
   command line that is exit code 2, before any device is touched.

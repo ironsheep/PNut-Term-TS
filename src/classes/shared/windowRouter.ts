@@ -480,12 +480,31 @@ export class WindowRouter extends EventEmitter {
    * session (the phrases are shared with headless). Never called for display commands, which are
    * not text, nor for DEBUG_END_SESSION's own byte, which needs no option.
    */
-  private checkEndMarker(text: string, cogId: number): void {
-    if (!this.context?.runEnvironment.exitOnEndSession) return;
-    if (this.context.runEnvironment.headlessEndMarker?.some((marker) => text.includes(marker))) {
+  private checkEndMarker(text: string, cogId: number): boolean {
+    if (!this.context?.runEnvironment.exitOnEndSession) return false;
+    const found = this.context.runEnvironment.headlessEndMarker?.some((marker) => text.includes(marker)) ?? false;
+    if (found) {
       this.logConsoleMessage(`[ROUTER] end-session marker phrase detected: ${text}`);
       this.emit('debugEndSession', { cogId, timestamp: Date.now() });
     }
+    return found;
+  }
+
+  /** The end of the terminal line now arriving: as much of it as could begin a marker phrase. */
+  private terminalLineTail: string = '';
+
+  /** What comes next does not continue the unfinished terminal line (a reset, a download). */
+  public forgetTerminalLine(): void {
+    this.terminalLineTail = '';
+  }
+
+  /** checkEndMarker for terminal text, whose lines can arrive in pieces that cut a phrase in two. */
+  private checkTerminalEndMarker(text: string): void {
+    const line = this.terminalLineTail + text;
+    const found = this.checkEndMarker(line, 0);
+    const longest = Math.max(0, ...(this.context?.runEnvironment.headlessEndMarker ?? []).map((m) => m.length));
+    const unfinished = line.slice(Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1);
+    this.terminalLineTail = found ? '' : unfinished.slice(Math.max(0, unfinished.length - longest));
   }
 
   /**
@@ -578,6 +597,7 @@ export class WindowRouter extends EventEmitter {
       else {
         this.checkEndMarker(text, cogId ?? 0);
       }
+      this.forgetTerminalLine();
 
       // Always route to DebugLogger window for logging (ONE place - no duplicates)
       const loggerWindow = this.windows.get('logger');
@@ -614,7 +634,7 @@ export class WindowRouter extends EventEmitter {
     // 3. TERMINAL OUTPUT and INVALID_COG - Route to DebugLogger AND blue terminal
     else if (messageType === SharedMessageType.TERMINAL_OUTPUT || messageType === SharedMessageType.INVALID_COG) {
       this.logger.debug('ROUTE', `Routing terminal/invalid output: ${text.substring(0, 50)}...`);
-      this.checkEndMarker(text, 0);
+      this.checkTerminalEndMarker(text);
 
       // Route to DebugLogger for record
       const loggerWindow = this.windows.get('logger');

@@ -68,7 +68,7 @@ export class LoggerWindow extends DebugWindowBase {
   private lineBuffer: string[] = [];
 
   // Performance optimizations for 2Mbps handling
-  private renderQueue: Array<{ message: string; className?: string; timestamp: number }> = [];
+  private renderQueue: Array<{ message: string; className?: string; timestamp: number; continuesLine?: boolean }> = [];
   private batchTimer: NodeJS.Timeout | null = null;
   private readonly BATCH_INTERVAL_MS = 16; // 60fps update rate
   private readonly BATCH_SIZE_LIMIT = 100; // Max messages per batch
@@ -118,6 +118,11 @@ export class LoggerWindow extends DebugWindowBase {
   // Safety bound on an unterminated line. The idle timer cannot rescue a stream that never
   // pauses, so this is the only backstop against unbounded accumulation (see writeToLog).
   private static readonly MAX_UNTERMINATED_LINE_BYTES = 64 * 1024;
+
+  // Terminal text whose line has not ended yet (a prompt) is shown and logged at once; the rest
+  // of the line joins it.
+  private shownLineOpen: boolean = false; // the last line in lineBuffer can still grow
+  private logEntryOpen: boolean = false; // the last log entry has no line break yet
 
   // Performance warning tracking
   private performanceMonitor: PerformanceMonitor | null = null;
@@ -526,6 +531,7 @@ export class LoggerWindow extends DebugWindowBase {
       // Flush what is already in the write path so the file is current at this instant,
       // then leave the stream OPEN. (closeDebugWindow() is the path that ends the log.)
       this.flushLogLineAccumulator();
+      this.endOpenLogEntry();
       if (this.writeTimer) {
         clearTimeout(this.writeTimer);
         this.flushWriteBuffer();
@@ -572,6 +578,8 @@ export class LoggerWindow extends DebugWindowBase {
     this.debugWindow = this.createDebugWindow(); // setter's non-null branch: wires listeners only
 
     if (this.logFile && !this.logFile.destroyed && this.logFile.writable) {
+      this.endOpenLogEntry();
+      this.flushWriteBuffer();
       this.logFile.write(`\n=== Log window reopened at ${getFormattedDateTimeISO()} ===\n`);
     }
     this.onViewerVisibilityChanged?.(true);
@@ -601,9 +609,9 @@ export class LoggerWindow extends DebugWindowBase {
     // MAX_DISPLAY_BACKLOG, because a LIVE stream outrunning the display is a real
     // condition worth reporting. A replay is not that condition — it is a bounded set
     // that is already complete — so routing it through the live path shed roughly 70%
-    // of it and printed a "display fell behind" banner that was simply false. Going
-    // direct also puts the history ahead of any live lines that queued up while the
-    // renderer was still starting, which is the order a reader expects.
+    // of it and printed a "display fell behind" banner that was simply false. Lines
+    // that queued up while the renderer was still starting are in lineBuffer too, so
+    // the queue is dropped below: they would be shown twice.
     //
     // NOT appendMessage either: that would push the history back into lineBuffer and
     // duplicate it on every reopen.
@@ -611,6 +619,8 @@ export class LoggerWindow extends DebugWindowBase {
     // Empty timestamps throughout: lineBuffer keeps the line text, not its arrival
     // time, so there is no honest timestamp to show. The renderer omits the column
     // for an empty string rather than inventing a replay-time one.
+    this.renderQueue = [];
+    this.displaySheddedLines = 0;
     const messages = [
       {
         message: `⋯ replaying the last ${tail.length.toLocaleString()} line(s) of this session — the log file has every line ⋯`,
@@ -903,6 +913,7 @@ export class LoggerWindow extends DebugWindowBase {
       if (pendingLines.length > maxScrollbackLines) {
         droppedByRenderer += pendingLines.length - maxScrollbackLines;
         pendingLines = pendingLines.slice(-maxScrollbackLines);
+        pendingLines[0].continuesLine = false; // its line was dropped
       }
 
       const fragment = document.createDocumentFragment();
@@ -916,7 +927,12 @@ export class LoggerWindow extends DebugWindowBase {
         droppedByRenderer = 0;
       }
       for (let i = 0; i < pendingLines.length; i++) {
-        fragment.appendChild(buildLine(pendingLines[i]));
+        const openLine = pendingLines[i].continuesLine && (fragment.lastChild || output.lastChild);
+        if (openLine) {
+          openLine.appendChild(document.createTextNode(pendingLines[i].message));
+        } else {
+          fragment.appendChild(buildLine(pendingLines[i]));
+        }
       }
       pendingLines = [];
 
@@ -1190,16 +1206,16 @@ export class LoggerWindow extends DebugWindowBase {
       // Classify data to determine display format
       if (actualData instanceof Uint8Array) {
         const termClassification = this.classifyData(actualData);
+        const lastByte = actualData[actualData.length - 1];
+        const lineEnded = lastByte === 0x0a || lastByte === 0x0d;
         if (termClassification === 'ascii') {
           // Pure ASCII — display as plain text
-          const message = new TextDecoder().decode(actualData);
-          this.appendMessage(message, 'cog-message');
-          this.writeToLog(message);
+          this.addTerminalText(new TextDecoder().decode(actualData), lineEnded);
         } else if (termClassification === 'ascii-pst') {
           // ASCII with PST control codes — render them as visible tags
           const formatted = this.formatPSTControlCodes(actualData);
-          this.appendMessage(formatted, 'cog-message');
-          this.writeToLog(formatted);
+          // A last byte 0x0A or 0x0D can also be a cursor position
+          this.addTerminalText(formatted, lineEnded && /<(CR|LF)>$/.test(formatted));
         } else {
           // True binary — display as hex fallback
           const hexFallback = this.formatBinaryAsHexFallback(actualData);
@@ -1300,6 +1316,7 @@ export class LoggerWindow extends DebugWindowBase {
    * Append a message to the debug logger window (batched for performance)
    */
   private appendMessage(message: string, type: string = 'cog-message'): void {
+    this.shownLineOpen = false;
     // Scrollback bookkeeping happens whether or not a viewer is on screen — it is what a
     // reopened window replays.
     this.lineBuffer.push(message);
@@ -1322,14 +1339,44 @@ export class LoggerWindow extends DebugWindowBase {
   }
 
   /**
+   * Show and log terminal text, which can arrive as part of a line (a prompt). The rest of the
+   * line joins it, unless something else was shown or logged in between.
+   */
+  private addTerminalText(text: string, lineEnded: boolean): void {
+    // Output that never ends its lines (a display redrawn in place) must not grow one for ever
+    if (this.shownLineOpen && this.lineBuffer[this.lineBuffer.length - 1].length >= LoggerWindow.MAX_UNTERMINATED_LINE_BYTES) {
+      this.shownLineOpen = false;
+      this.endOpenLogEntry();
+    }
+    if (this.shownLineOpen) {
+      this.lineBuffer[this.lineBuffer.length - 1] += text;
+      if (this.viewerOpen) this.queueForDisplay(text, 'cog-message', true);
+    } else {
+      this.appendMessage(text, 'cog-message');
+    }
+    this.shownLineOpen = !lineEnded;
+
+    this.flushLogLineAccumulator(); // text of another kind that came first
+    const start = this.logEntryOpen ? '' : `[${getFormattedDateTimeISO()}] `;
+    this.queueLogText(`${start}${text.replace(/[\r\n]+$/, '')}${lineEnded ? '\n' : ''}`);
+    this.logEntryOpen = !lineEnded;
+  }
+
+  /**
    * Put a line in front of the eyes, without touching the scrollback or the file.
    * Replay uses this directly; appendMessage uses it after its bookkeeping.
+   * With `continuesLine`, the text belongs at the end of the line queued last.
    */
-  private queueForDisplay(message: string, type: string): void {
+  private queueForDisplay(message: string, type: string, continuesLine: boolean = false): void {
+    if (continuesLine && this.renderQueue.length > 0) {
+      this.renderQueue[this.renderQueue.length - 1].message += message;
+      return;
+    }
     this.renderQueue.push({
       message,
       className: type,
-      timestamp: Date.now() // Capture precise arrival time
+      timestamp: Date.now(), // Capture precise arrival time
+      ...(continuesLine && { continuesLine })
     });
 
     // Schedule batch processing if not already scheduled
@@ -1432,7 +1479,8 @@ export class LoggerWindow extends DebugWindowBase {
         return {
           message: item.message,
           type: item.className || 'cog-message',
-          timestamp: timestamp
+          timestamp: timestamp,
+          ...(item.continuesLine && { continuesLine: true })
         };
       });
 
@@ -1440,6 +1488,7 @@ export class LoggerWindow extends DebugWindowBase {
       // on screen is never silently wrong. An empty timestamp renders without the
       // timestamp column (the renderer only builds one for a non-empty string).
       if (this.displaySheddedLines > 0) {
+        delete messages[0].continuesLine; // it would join this notice
         messages.unshift({
           message: `⋯ ${this.displaySheddedLines.toLocaleString()} line(s) not shown — display fell behind; the log file has every line ⋯`,
           type: 'system-message',
@@ -1527,18 +1576,39 @@ export class LoggerWindow extends DebugWindowBase {
    * Write a single reassembled line to the log file with timestamp.
    */
   private writeLogEntry(message: string): void {
+    this.endOpenLogEntry();
     const timestamp = getFormattedDateTimeISO();
     // Strip trailing CR/LF from the reassembled line
     const cleanMessage = message.replace(/[\r\n]+$/, '');
-    const logEntry = `[${timestamp}] ${cleanMessage}\n`;
+    this.queueLogText(`[${timestamp}] ${cleanMessage}\n`);
+  }
 
+  /** Something other than the rest of an unfinished terminal line comes next in the log. */
+  private endOpenLogEntry(): void {
+    if (this.logEntryOpen) {
+      this.logEntryOpen = false;
+      this.queueLogText('\n');
+    }
+  }
+
+  /** Forget log text not yet handed to a file: it belongs to a session that is over. */
+  private discardUnwrittenLog(): void {
+    this.writeBuffer = [];
+    this.pendingLogMessages = [];
+    this.logEntryOpen = false;
+  }
+
+  /**
+   * Queue text for the log file, or hold it until the file is open.
+   */
+  private queueLogText(logEntry: string): void {
     if (this.logFileReady && this.logFile) {
       // Log file is ready - write normally
       this.writeBuffer.push(logEntry);
 
       // Log first few writes to confirm it's working
       if (this.writeBuffer.length <= 3) {
-        const truncated = cleanMessage.length > 80 ? cleanMessage.substring(0, 80) + '...' : cleanMessage;
+        const truncated = logEntry.length > 80 ? logEntry.substring(0, 80) + '...' : logEntry;
         this.logConsoleMessage('[DEBUG LOGGER] Added to write buffer:', truncated);
       }
 
@@ -1555,8 +1625,8 @@ export class LoggerWindow extends DebugWindowBase {
       // Log file not ready yet - buffer the message for later
       this.pendingLogMessages.push(logEntry);
       this.logConsoleMessage(
-        `[DEBUG LOGGER] Buffered message (log file not ready): ${cleanMessage.substring(0, 50)}${
-          cleanMessage.length > 50 ? '...' : ''
+        `[DEBUG LOGGER] Buffered message (log file not ready): ${logEntry.substring(0, 50)}${
+          logEntry.length > 50 ? '...' : ''
         }`
       );
 
@@ -1684,10 +1754,13 @@ export class LoggerWindow extends DebugWindowBase {
       this.debugWindow.webContents.send('clear-output');
     }
     this.lineBuffer = [];
+    this.shownLineOpen = false;
     this.renderQueue = []; // Clear pending messages to prevent them showing after reset
 
     // Write separator in log file only if stream is still writable
     if (this.logFile && !this.logFile.destroyed && this.logFile.writable) {
+      this.endOpenLogEntry();
+      this.flushWriteBuffer();
       this.logFile.write(`\n=== Output Cleared at ${getFormattedDateTimeISO()} ===\n\n`);
     }
   }
@@ -1706,6 +1779,7 @@ export class LoggerWindow extends DebugWindowBase {
     }
 
     // Step 1: Flush write buffer to old log file
+    this.endOpenLogEntry();
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
@@ -1727,8 +1801,7 @@ export class LoggerWindow extends DebugWindowBase {
         this.logConsoleMessage('[DEBUG LOGGER] Old log file closed after DTR reset');
 
         // Step 3: Clear both buffers AFTER old file is closed
-        this.writeBuffer = [];
-        this.pendingLogMessages = [];
+        this.discardUnwrittenLog();
 
         // Step 4: Clear the display
         this.clearOutput();
@@ -1744,8 +1817,7 @@ export class LoggerWindow extends DebugWindowBase {
       });
     } else {
       // No log file to close, just reset state
-      this.writeBuffer = [];
-      this.pendingLogMessages = [];
+      this.discardUnwrittenLog();
       this.logFileReady = false;
       this.clearOutput();
       this.initializeLogFile();
@@ -1768,6 +1840,7 @@ export class LoggerWindow extends DebugWindowBase {
     }
 
     // Step 1: Flush write buffer to old log file
+    this.endOpenLogEntry();
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
@@ -1789,8 +1862,7 @@ export class LoggerWindow extends DebugWindowBase {
         this.logConsoleMessage('[DEBUG LOGGER] Old log file closed after RTS reset');
 
         // Step 3: Clear both buffers AFTER old file is closed
-        this.writeBuffer = [];
-        this.pendingLogMessages = [];
+        this.discardUnwrittenLog();
 
         // Step 4: Clear the display
         this.clearOutput();
@@ -1806,8 +1878,7 @@ export class LoggerWindow extends DebugWindowBase {
       });
     } else {
       // No log file to close, just reset state
-      this.writeBuffer = [];
-      this.pendingLogMessages = [];
+      this.discardUnwrittenLog();
       this.logFileReady = false;
       this.clearOutput();
       this.initializeLogFile();
@@ -1832,6 +1903,7 @@ export class LoggerWindow extends DebugWindowBase {
     }
 
     // Step 1: Flush write buffer to old log file
+    this.endOpenLogEntry();
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
@@ -1883,8 +1955,7 @@ export class LoggerWindow extends DebugWindowBase {
       });
     } else {
       // No log file to close, just reset state
-      this.writeBuffer = [];
-      this.pendingLogMessages = [];
+      this.discardUnwrittenLog();
       this.logFileReady = false;
       this.clearOutput();
       this.initializeLogFile();
@@ -1912,6 +1983,7 @@ export class LoggerWindow extends DebugWindowBase {
 
     // Flush any partial line waiting for more data
     this.flushLogLineAccumulator();
+    this.endOpenLogEntry();
 
     if (this.openLogTimer) {
       clearTimeout(this.openLogTimer);

@@ -363,24 +363,21 @@ describe('SerialMessageProcessor Integration', () => {
     });
 
     it('should handle partial messages correctly', async () => {
-      // Send partial message
-      processor.receiveData(Buffer.from('Partial'));
-
-      // Allow worker to process (should find no complete message yet)
+      // A cog line is delivered whole, however long the pause in it
+      processor.receiveData(Buffer.from('Cog0  Partial'));
       await new Promise(resolve => setTimeout(resolve, 100));
-
-      // No message yet (incomplete - no newline)
       expect(receivedMessages.length).toBe(0);
 
-      // Complete the message
       processor.receiveData(Buffer.from(' message\n'));
-
-      // Wait for the complete message to be routed
       await waitForMessages(receivedMessages, 1);
+      expect(receivedMessages.map((message) => message.data)).toEqual(['Cog0  Partial message\n']);
 
-      // Now should have the complete message (worker preserves newline)
-      expect(receivedMessages.length).toBe(1);
-      expect(receivedMessages[0].data.trimEnd()).toBe('Partial message');
+      // Plain text, such as a prompt, is delivered at the pause
+      processor.receiveData(Buffer.from('Name? '));
+      await waitForMessages(receivedMessages, 2);
+      processor.receiveData(Buffer.from('Ada\n'));
+      await waitForMessages(receivedMessages, 3);
+      expect(receivedMessages.slice(1).map((message) => message.data)).toEqual(['Name? ', 'Ada\n']);
     });
   });
 

@@ -169,6 +169,28 @@ function isWhitespaceOnly(data: Uint8Array): boolean {
   return true; // All whitespace
 }
 
+/**
+ * How many bytes of `data` can be shown now: all of them, less a cursor command still waiting
+ * for its parameters, or a UTF-8 character still waiting for its last bytes (unless
+ * `allowPartialCharacter`: a lone high byte may be a character of another code page).
+ */
+function wholeTextLength(data: Uint8Array, allowPartialCharacter: boolean): number {
+  for (let i = 0; i < data.length; i++) {
+    const parameters = data[i] === 0x02 ? 2 : data[i] === 0x0e || data[i] === 0x0f ? 1 : 0;
+    if (i + parameters >= data.length) return i;
+    i += parameters;
+  }
+  if (!allowPartialCharacter) {
+    for (let back = 1; back <= Math.min(3, data.length); back++) {
+      const byte = data[data.length - back];
+      if (byte >= 0x80 && byte <= 0xbf) continue; // a continuation byte: its first byte is further back
+      const size = byte >= 0xf0 && byte <= 0xf4 ? 4 : byte >= 0xe0 && byte < 0xf0 ? 3 : byte >= 0xc2 && byte < 0xe0 ? 2 : 1;
+      return size > back ? data.length - back : data.length;
+    }
+  }
+  return data.length;
+}
+
 export interface ExtractionCoreOptions {
   /** Monotonic clock for the CR/LF idle-timeout (default Date.now). */
   now?: () => number;
@@ -194,7 +216,9 @@ export class ExtractionCore {
   // When CR/LF appears at buffer end, wait for this timeout before extracting
   // to distinguish "waiting for next USB packet" from "transmission complete"
   private static readonly IDLE_TIMEOUT_MS = 50; // 50ms idle time means transmission is complete
-  private static readonly REST_PIECE_BYTES = 4096; // finish() emits an unfinished rest in pieces that fit any slot
+  // Quiet this long, a head that could begin a cog line, a debugger packet or a UTF-8 character is only text
+  private static readonly AMBIGUOUS_TIMEOUT_MS = 500;
+  private static readonly REST_PIECE_BYTES = 4096; // text with no line ending is emitted in pieces that fit a slot
   private lastBufferActivity: number = 0; // Timestamp of last new data written to buffer
   private lastKnownTailPosition: number = -1; // Track buffer write position to detect new data
 
@@ -205,6 +229,10 @@ export class ExtractionCore {
   // Sticky context for whitespace-only messages (blank lines)
   // Tracks last COG or TERMINAL message type to properly classify blank lines
   private stickyContext: SharedMessageType = SharedMessageType.TERMINAL_OUTPUT;
+
+  // The last message was terminal text whose line had not ended (see takeQuietText). A backtick
+  // coming next is part of that line, not the start of a display command.
+  private insideLine: boolean = false;
 
   // [#30] Pool backpressure (no drop). When the SharedMessagePool is momentarily full we stash
   // the ONE already-extracted message and STOP extracting, leaving un-extracted data in the ring
@@ -361,6 +389,7 @@ export class ExtractionCore {
     this.resetDebugPhase3();
     this.pendingFixed.fill(undefined); // drop any relayed sizes from before the boundary
     this.inDebugSession = false;
+    this.insideLine = false;
   }
 
   /**
@@ -376,6 +405,7 @@ export class ExtractionCore {
     this.resetDebugPhase3();
     this.pendingFixed.fill(undefined); // post-reboot: abandon every cog's relayed size
     this.inDebugSession = false;
+    this.insideLine = false;
   }
 
   /** Return to awaitingPhase1, dropping any in-flight per-cog Phase-3 framing. */
@@ -480,8 +510,8 @@ export class ExtractionCore {
   }
 
   /**
-   * No more data is coming: extract what is left, including a last line with no ending, which
-   * pump() holds for ever. Call repeatedly until it returns true (everything has been emitted).
+   * No more data is coming: extract what is left, including the unfinished cog line, command or
+   * packet that pump() goes on holding. Call repeatedly until it returns true (everything has been emitted).
    *
    * The unfinished rest is emitted as text, never as a display command, which would be acted on
    * half received. An unfinished debugger packet is dropped: it is neither text nor usable.
@@ -577,7 +607,7 @@ export class ExtractionCore {
       // - Backtick messages use STRICT check (protects SPRITEDEF binary data with embedded CR/LF)
       // - All other messages use RELAXED check (printable ASCII is a valid line start)
       if (messageBytes.length === 1) {
-        isBacktickMessage = result.value === 0x60;
+        isBacktickMessage = result.value === 0x60 && !this.insideLine;
       }
 
       // DEBUG_END_SESSION: the line "CogN  [ts  ]ESC" ends at its ESC. Take the CR / LF
@@ -648,6 +678,40 @@ export class ExtractionCore {
   }
 
   /**
+   * Take plain terminal text whose line has not ended. Call only once the chip has gone quiet.
+   * The rest of the line follows as a message of its own.
+   *
+   * Returns null, with nothing consumed, for a display command, a cog line, a debugger packet
+   * or the start of one: those are only usable whole.
+   *
+   * @param longQuiet - true once a head of a few bytes that could begin one of those is taken
+   *                    to be just text (an echoed "C", a bell)
+   */
+  private takeQuietText(longQuiet: boolean): Uint8Array | null {
+    const data = this.buffer.peekAtOffset(0, Math.min(this.buffer.getUsedSpace(), ExtractionCore.REST_PIECE_BYTES));
+    // Data that came in after the quiet time was measured is not quiet
+    if (!data || this.buffer.getTailPosition() !== this.lastKnownTailPosition) return null;
+    if (data[0] === 0x60 && !this.insideLine) return null;
+
+    // "CogN  ": certain enough from "Cog" on
+    const cogPrefix = [0x43, 0x6f, 0x67, -1, 0x20, 0x20];
+    const isCogLine = cogPrefix
+      .slice(0, data.length)
+      .every((byte, i) => (byte === -1 ? data[i] >= 0x30 && data[i] <= 0x37 : data[i] === byte));
+    if (isCogLine && (data.length >= 3 || !longQuiet)) return null;
+
+    // [cog, 0, 0, 0]: a Phase-1 header
+    const isPhase1 = data[0] <= 0x07 && data.subarray(1, 4).every((byte) => byte === 0);
+    if (isPhase1 && (data.length >= 4 || this.inDebugSession || !longQuiet)) return null;
+
+    // Blanks after a cog line are filed with that cog: wait for what they belong to
+    if (this.stickyContext !== SharedMessageType.TERMINAL_OUTPUT && isWhitespaceOnly(data)) return null;
+
+    const length = wholeTextLength(data, longQuiet);
+    return length > 0 ? this.takeWhole(length) : null;
+  }
+
+  /**
    * Boundary Detection: debugger Phase-1 packet (456 bytes).
    * Returns message bytes if complete, null if incomplete.
    *
@@ -693,7 +757,7 @@ export class ExtractionCore {
     }
 
     // Window commands: `<command> ...
-    if (firstByte === 0x60) { // Backtick
+    if (firstByte === 0x60 && !this.insideLine) { // Backtick
       const command = extractWindowCommand(data);
       if (command) {
         switch (command) {
@@ -924,6 +988,13 @@ export class ExtractionCore {
           messageData = this.find416ByteBoundary();
         }
 
+        // 4. Terminal text whose line has not ended, such as a prompt
+        let lineEnded = true;
+        if (!messageData && idleTimeoutExpired) {
+          messageData = this.takeQuietText(timeSinceLastActivity >= ExtractionCore.AMBIGUOUS_TIMEOUT_MS);
+          lineEnded = false;
+        }
+
         if (!messageData) {
           // No complete message available
           break;
@@ -931,6 +1002,7 @@ export class ExtractionCore {
 
         // Classify message
         const messageType = this.classifyMessage(messageData);
+        this.insideLine = !lineEnded;
         if (messageType === null) {
           this.logConsoleMessage('Failed to classify message, skipping');
           continue;
