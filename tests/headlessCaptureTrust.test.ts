@@ -90,6 +90,39 @@ afterEach(() => {
   fs.rmSync(scratchDir, { recursive: true, force: true });
 });
 
+describe('the rate a P2 download runs at', () => {
+  async function rates(environment: Record<string, unknown>): Promise<{ download: number; after: number }> {
+    const file = path.join(scratchDir, 'p2.bin');
+    fs.writeFileSync(file, Buffer.alloc(64, 0x5a));
+    const controller: any = new HeadlessController(makeContext(environment), file, false);
+    controller.logger = makeLogger();
+    let baud = environment.debugBaudrate as number;
+    let download = 0;
+    controller.serialPort = {
+      getCurrentBaudRate: () => baud,
+      changeBaudRate: async (rate: number) => void (baud = rate)
+    };
+    controller.downloader = {
+      download: async () => {
+        download = baud;
+        return { success: true };
+      }
+    };
+    expect(await controller.downloadFile(file, false)).toBe(true);
+    return { download, after: baud };
+  }
+
+  it.each<[string, number, Record<string, unknown>, number]>([
+    ['the serial rate, when the loader can hear it', 921_600, {}, 921_600],
+    ['the loader maximum, when the serial rate is above it', 3_000_000, {}, 2_000_000],
+    ['the loader maximum, when the serial rate is below what it hears', 4_800, {}, 2_000_000],
+    ['--downloadbaud, when given', 3_000_000, { downloadBaudRateFromCLI: true, downloadBaudrate: 115_200 }, 115_200]
+  ])('is %s', async (_name, serial, options, expected) => {
+    const result = await rates({ debugBaudrate: serial, debugBaudRateFromCLI: true, ...options });
+    expect(result).toEqual({ download: expected, after: serial });
+  });
+});
+
 describe('HeadlessFileLogger records when the capture stops being trustworthy', () => {
   it('a clean session reports NO fault', async () => {
     const logger = new HeadlessFileLogger(makeContext());

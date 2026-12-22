@@ -5,17 +5,16 @@
 // src/pnut-term-ts.ts
 'use strict';
 import { Command, CommanderError, Option, type OptionValues } from 'commander';
-import { MAX_SANE_BAUD, MAX_VALIDATED_BAUD } from './utils/p2DebugHeader';
+import { MAX_LOADER_BAUD, MAX_SANE_BAUD, MAX_VALIDATED_BAUD, MIN_LOADER_BAUD } from './utils/p2DebugHeader';
 import { readP1ImageFromFile } from './utils/p1Image';
 
 // TWO rates, TWO ranges, because two different pieces of hardware set the limits.
 //
 // DOWNLOAD baud is consumed by the P2 boot ROM, which auto-bauds across this window
 // (P2 Silicon Doc, serial loader). Outside it the chip cannot lock on to us at all,
-// and the failure is silent — the download simply never completes.
-const MIN_LOADER_BAUD = 9600;
-const MAX_LOADER_BAUD = 2000000;
-
+// and the failure is silent — the download simply never completes. The limits are
+// p2DebugHeader's MIN_LOADER_BAUD and MAX_LOADER_BAUD.
+//
 // SERIAL baud is produced by an async-TX smart pin (bit period = clkfreq/baud), so it
 // is NOT capped at the loader's 2,000,000 — a source carrying DEBUG_BAUD = 3_000_000
 // is legal and we already adopt it when read from a binary. The ceiling is therefore
@@ -342,7 +341,7 @@ export class DebugTerminalInTypeScript {
       .addOption(
         new Option(
           '-b, --baud <rate>',
-          'Serial baud rate for DEBUG output and terminal traffic (300-20000000, default: read from the binary being downloaded, else 2000000)'
+          'Serial baud rate for DEBUG output and terminal traffic (300-20000000, default: read from the P2 binary being downloaded, 115200 for a P1 program, else 2000000)'
         )
       )
       .addOption(new Option('--debugbaud <rate>', 'Deprecated alias for --baud').hideHelp())
@@ -351,7 +350,7 @@ export class DebugTerminalInTypeScript {
       // not a requirement — an adapter that cannot hold it previously had no way out.
       .option(
         '--downloadbaud <rate>',
-        'Baud rate used to download to the P2 (9600-2000000, default: 2000000)'
+        'Baud rate used to download to a P2 (9600-2000000, default: 2000000); a P1 always loads at 115200'
       )
       .option(
         '-p, --plug <dvcNode>',
@@ -374,7 +373,7 @@ export class DebugTerminalInTypeScript {
       // Deliberately NOT folded into -d/--debug: that flag is common enough that channel
       // internals would ride along into ordinary runs. This is a troubleshooting tool for
       // the serial channel itself.
-      .option('--diag-serial', 'Log serial-channel troubleshooting detail (P2 download handshake steps)')
+      .option('--diag-serial', 'Log serial-channel troubleshooting detail (reset and download handshake steps)')
       .option('--console-mode', 'Running with console output - adds delay before close')
       .option('--headless', 'Run without GUI windows (file logging only, for CI/AI agents)')
       // No parseInt coercion here: parseInt('abc') yields NaN, which then slips
@@ -383,7 +382,7 @@ export class DebugTerminalInTypeScript {
       .option('--end-marker [phrase]', 'Exit when phrase seen in output (default: END_SESSION or DEBUG_END_SESSION)')
       .option(
         '--exit-on-end-session',
-        'Headed batch mode: exit the app (draining in-flight saves/logs) on the end-session marker / DEBUG_END_SESSION'
+        'Headed batch mode: exit the app, saves and logs completed, when a program prints the --end-marker phrase'
       );
 
     this.program.addHelpText('beforeAll', `$-`);
@@ -397,6 +396,8 @@ export class DebugTerminalInTypeScript {
          $ pnut-term-ts -r myTopfile.bin                         # download to RAM (auto-detects single USB device)
          $ pnut-term-ts -r myTopfile                             # no extension: uses the first found of .bin, .binary, .eeprom
          $ pnut-term-ts -r myTopfile.bin -p P9cektn7             # download myTopfile.bin to RAM and run
+         $ pnut-term-ts -r blink.binary                          # a Propeller 1 image is recognised by its content
+         $ pnut-term-ts -f blink.binary                          # ...and written to its EEPROM
          $ pnut-term-ts --ide                                    # IDE mode (auto-detects single USB device)
          $ pnut-term-ts --ide -p P9cektn7                        # IDE mode for VSCode integration
          $ pnut-term-ts --ide --rts -p P9cektn7                  # IDE mode using RTS instead of DTR for device reset
@@ -409,7 +410,7 @@ export class DebugTerminalInTypeScript {
          $ pnut-term-ts --headless --end-marker "TEST_DONE"      # Exit when custom phrase seen in output
 
       Headed batch mode (render windows, then auto-exit — e.g. dump bitmaps per file):
-         $ pnut-term-ts -r gen.bin --exit-on-end-session         # Open windows, exit on DEBUG_END_SESSION (drains saves first)
+         $ pnut-term-ts -r gen.bin --exit-on-end-session         # Open windows, exit on END_SESSION or DEBUG_END_SESSION
          $ pnut-term-ts -r gen.bin --exit-on-end-session --end-marker "BATCH_DONE"  # ...exit on a custom phrase
 
       Device Selection:

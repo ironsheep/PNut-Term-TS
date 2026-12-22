@@ -1,5 +1,52 @@
 # Changelog
 
+## v1.2.0 (2026-12-22)
+
+PNut-Term-TS downloads to a Propeller 1 and serves as its terminal.
+
+### New Features
+
+- **Propeller 1 download**: `-r` loads RAM and `-f` writes the board's EEPROM, from the GUI
+  and with `--headless`. The debug windows and debugger still need a P2
+- **Propeller 1 files**: recognised by content, so `.bin`, `.binary` and `.eeprom` all work.
+  A damaged or oversized image is refused with the reason
+- **Propeller 1 terminal**: runs at 115200, or at `--baud`. At another rate, the first
+  characters a program prints can be garbled
+
+### Improvements
+
+- **`-r` and `-f` without an extension**: use the first of `.bin`, `.binary` and `.eeprom`
+  that exists, and the `Downloading` line names it
+- **`--exit-on-end-session`**: the end-marker phrase also works in plain text a program
+  prints, not only in `debug()` messages
+
+### Bug Fixes
+
+- **RTS adapters**: a download, and the reset on startup, use the line saved in PropPlug
+  Management. Adapters set to DTR, and runs with `--rts`, were unaffected
+- **GUI runs that end themselves**: the log keeps output that arrives with, or just after,
+  the end marker or `DEBUG_END_SESSION`
+- **GUI terminal text**: no longer loses characters when a line starting with an ANSI colour
+  code, an accented letter or a symbol such as `°` or `█` follows another line
+- **Quit** (`Ctrl+Q`, `Cmd+Q`): window SAVEs and logs in progress are completed first
+- **Preferences**: saving them keeps the PropPlug list and each device's control line
+- **Select PropPlug**: a download after switching devices goes to the device selected
+- **`Ctrl+R` during a recording**: no longer quits the app. The recording carries on
+- **`--headless -r prog`**: finds `prog.bin`, as the GUI does
+- **`--headless` with `--baud` above 2000000 or below 9600**: loads a P2 at 2000000, a rate
+  its loader can hear, and then listens at the rate given
+- **`SIGUSR1` reset in the GUI**: releases the reset line, so the program runs again
+- **Changing a device's control line** while the reset button is pressed in no longer stops
+  received data
+- **Received data in the GUI**: no longer occasionally lost or repeated under load
+- **Single-step debugger**: no longer loses a status update that arrives while the app is
+  busy with earlier data
+- **Help window**: its links open the project's own pages
+- **Check for Updates** (macOS): finds this project's releases
+- **`-m` in the GUI**: FTDI adapters other than PropPlugs are accepted
+- **Reset or download on macOS and Linux**: output no longer appears twice when a reset
+  comes just after a change of baud rate
+
 ## v1.1.4 (2026-12-03)
 
 A `--headless` log now ends with the last thing the P2 sent.

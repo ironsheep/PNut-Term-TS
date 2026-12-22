@@ -3,7 +3,7 @@
 
 # PNut-Term-TS
 
-**A Cross-Platform Debug Terminal for Parallax Propeller 2**
+**A Cross-Platform Debug Terminal for Parallax Propeller 2, and a downloader and terminal for Propeller 1**
 
 _Originally Chip's Debug listener, now available on all platforms_
 
@@ -66,12 +66,12 @@ Additional pages:
 
 The Quick Start Guide covers:
 - First session setup
-- Operating modes (Interactive, Command-Line Download, Headed Batch, IDE Integration, Headless)
 - Essential keyboard shortcuts
 - Recording and playback basics
 
 The User Guide provides:
 - Comprehensive feature documentation
+- Operating modes (Interactive, Command-Line Download, Headed Batch, IDE Integration, Headless)
 - Debug window reference
 - Settings and preferences
 - Troubleshooting guide
@@ -81,6 +81,7 @@ The User Guide provides:
 
 - Replacement for Propeller Serial Terminal
 - Downloads a compiled file to the P2 RAM or FLASH
+- Downloads to a Propeller 1's RAM or EEPROM and serves as its terminal (the debug displays and debugger need a P2)
 - Switches to PST behavior after download
 - Built-in support for all debug displays supported by PNut
 - Interactive single-step PASM2 debugger (one window per COG)

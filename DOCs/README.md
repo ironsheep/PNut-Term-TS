@@ -1,7 +1,7 @@
 # PNut-Term-TS Documentation
 
 Documentation for PNut-Term-TS, a cross-platform debug terminal for the Parallax
-Propeller 2 microcontroller.
+Propeller 2 microcontroller, with download and terminal support for the Propeller 1.
 
 ---
 

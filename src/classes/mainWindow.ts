@@ -4430,7 +4430,7 @@ export class MainWindow {
           {
             label: 'Documentation',
             click: () => {
-              electron.shell.openExternal('https://github.com/parallaxinc/PNut-Term-TS');
+              electron.shell.openExternal('https://github.com/ironsheep/PNut-Term-TS');
             }
           },
           { type: 'separator' },
@@ -5069,7 +5069,7 @@ export class MainWindow {
       const data = await new Promise<string>((resolve, reject) => {
         https
           .get(
-            'https://api.github.com/repos/parallaxinc/PNut-Term-TS/releases/latest',
+            'https://api.github.com/repos/ironsheep/PNut-Term-TS/releases/latest',
             {
               headers: {
                 'User-Agent': 'PNut-Term-TS'
@@ -5087,8 +5087,8 @@ export class MainWindow {
       const latestRelease = JSON.parse(data);
       const latestVersion = latestRelease.tag_name.replace(/^v/, '');
 
-      // Simple version comparison (you might want to use semver for proper comparison)
-      if (latestVersion > currentVersion) {
+      // Numeric, so that 1.10.0 is newer than 1.2.0
+      if (latestVersion.localeCompare(currentVersion, undefined, { numeric: true }) > 0) {
         const result = await dialog.showMessageBox(this.mainWindow!, {
           type: 'info',
           title: 'Update Available',
@@ -7007,6 +7007,11 @@ export class MainWindow {
   }
 
   private startRecording(filepath?: string): void {
+    // The router throws on a second start, and a throw from a key or menu handler ends the app.
+    if (this.windowRouter.isRecordingActive()) {
+      this.logMessage('Start Recording ignored: already recording');
+      return;
+    }
     const metadata = {
       sessionName: filepath || `session-${getFormattedDateTime()}`,
       description: 'Debug session recording',
@@ -7856,10 +7861,6 @@ export class MainWindow {
   }
 
   /**
-   * Perform graceful shutdown
-   * Called by external signal handler (SIGTERM/SIGINT)
-   */
-  /**
    * Await all in-flight precious-data writes before any teardown: every debug
    * window's pending SAVE(s) (DebugWindowBase.flushPending) plus a final
    * recording flush (the log is the product — equally precious). Best-effort
@@ -7969,6 +7970,11 @@ export class MainWindow {
     return this.isShuttingDown || this.shutdownPromise !== undefined;
   }
 
+  /**
+   * End the app: take in the program's last output if it was the program that ended the run
+   * ('end-session'), complete saves and logs, close every window, and exit with the code already
+   * decided. There is one shutdown; a later caller gets the same promise.
+   */
   public gracefulShutdown(reason: string = 'signal'): Promise<void> {
     this.logMessage(`[SIGNAL] Graceful shutdown initiated: ${reason}`);
     const programEnded = reason === 'end-session';
@@ -8267,8 +8273,8 @@ export class MainWindow {
 
     const detail =
       `Current directory: ${currentDir}\n\n` +
-      `PNut-Term-TS is running in a directory with no .spin2, .spin, ` +
-      `or .binary files detected.\n\n` +
+      `PNut-Term-TS is running in a directory with no source files (.spin2, .spin) ` +
+      `or compiled files (.bin, .binary, .eeprom).\n\n` +
       `Did you mean to run it from a different location?\n\n` +
       `Common project locations:\n` +
       examplePaths.map((p) => `  • ${p}`).join('\n');
@@ -8276,7 +8282,7 @@ export class MainWindow {
     const result = await dialog.showMessageBox(this.mainWindow!, {
       type: 'warning',
       title: 'Check Directory Location',
-      message: 'No Propeller 2 source files detected',
+      message: 'No Propeller files detected',
       detail: detail,
       buttons: ['Continue Anyway', 'Quit and Change Directory'],
       defaultId: 0,

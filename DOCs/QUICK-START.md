@@ -4,7 +4,7 @@
 ## First Session (2 Minutes)
 
 ### Connect and Launch
-1. Connect P2 board via USB
+1. Connect your P2 board via USB (a Propeller 1 works too, for download and terminal)
 2. Launch terminal:
    ```bash
    pnut-term-ts
@@ -15,16 +15,17 @@
    - First-time device? Automatically discovered and remembered
 
 ### Verify Connection
-Watch for DTR/RTS indicators in toolbar:
-- **DTR** button highlighted = Parallax Prop Plug connected (default)
-- **RTS** button highlighted = Some USB adapters require RTS
-- Click either button to reset P2
+The toolbar has one reset button, named for the line your adapter uses:
+- **DTR** = Parallax Prop Plug and most adapters (default)
+- **RTS** = Some USB adapters
+- Click it to assert reset, and again to release it and restart the chip
 - Wrong control line? Change it in Edit → Preferences → PropPlug Management
 
-[SCREENSHOT: Main window with DTR/RTS buttons highlighted]
+[SCREENSHOT: Main window with the reset button]
 
 ### Debug Windows Open Automatically
 Run your P2 program with DEBUG commands. Windows appear as needed - no menu interaction required.
+Debug windows need a P2. A Propeller 1 program prints to the terminal.
 
 **Naming them**: a display's name must not be a word the display language already uses —
 `trace`, `set`, `line`, `title`, `plot`, `red`… are all taken (case doesn't matter). Start
@@ -38,7 +39,7 @@ leaving you with a window that never appears. Full rules: `DOCs/USER-GUIDE.md`.
 
 | Action | Shortcut | Description |
 |--------|----------|-------------|
-| **Record** | `Ctrl+R` | Start/stop session recording |
+| **Record** | `Ctrl+R` | Start a session recording |
 | **Playback** | `Ctrl+P` | Open and play recording |
 | **Settings** | `Ctrl+,` | Open preferences dialog |
 | **Help** | `F1` | Open documentation |
@@ -53,10 +54,10 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 ### Recording Sessions
 **Start Recording**: Press `Ctrl+R` or click ⏺ button
 - Records all debug data to `.p2rec` file
-- Default location: `./recordings/`
+- Default location: `./recordings/sessions/`
 - Auto-named with timestamp
 
-**Stop Recording**: Press `Ctrl+R` again or click ⏹
+**Stop Recording**: Click ⏹ or use File → Stop Recording
 - File saved automatically
 
 **Playback**: Press `Ctrl+P` or click ▶
@@ -92,7 +93,7 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 - **Download Baud Rate**: Serial Port → Download Baud Rate (loading a program only)
 - **Color Theme**: Terminal → Color Theme
 - **PropPlug Management**: Manage devices and control lines
-- **Auto-save Logs**: Logging → Auto-save Debug Logs
+- **Auto-save Logs**: Logging → Auto-Save Debug Output
 
 **Settings Hierarchy**:
 1. Project settings (if present): `./.pnut-term-ts-settings.json`
@@ -110,11 +111,11 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 1. Edit → Preferences → PropPlug Management tab
 2. Select device from list
 3. Enter friendly name (e.g., "Workbench Plug")
-4. Apply changes
+4. Click **Save Changes**
 
 **Project-Specific Device:**
 1. Edit → Preferences → Project Settings tab
-2. Enable "PropPlug Selection" checkbox
+2. Check the box beside "PropPlug Device"
 3. Select device from dropdown
 4. Project will always use this device
 
@@ -123,19 +124,19 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 ## Common Tasks
 
 ### Monitor Running P2
-1. Disable "Reset P2 on Connection" in Preferences
+1. Disable "Reset P2 on App Startup" in Preferences
 2. Connect to see existing debug output
 3. P2 continues running undisturbed
 
 ### Development Mode
-1. Enable "Reset P2 on Connection" in Preferences
+1. Enable "Reset P2 on App Startup" in Preferences
 2. Each connection resets P2 to clean state
 3. Download fresh code after reset
 
 ### Capture Intermittent Issue
 1. Start recording (`Ctrl+R`)
 2. Run test until issue occurs
-3. Stop recording (`Ctrl+R`)
+3. Stop recording (⏹ button)
 4. Share `.p2rec` file for analysis
 
 ### Analyze High-Speed Data
@@ -159,8 +160,9 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 **Wrong Control Line**
 - Parallax Prop Plug uses DTR (default)
 - Some adapters use RTS
+- Every reset uses the saved line, including the one that starts a download
 - Change per-device in Preferences → PropPlug Management
-- Select your device, toggle DTR/RTS, apply changes
+- Select your device, choose DTR or RTS, click **Save Changes**
 
 ### Performance Issues
 
@@ -196,16 +198,16 @@ Clear the terminal from **Edit → Clear Terminal** (no shortcut).
 
 ### Basic Usage
 ```bash
-pnut-term-ts [options] [file.binary]
+pnut-term-ts [options]
 ```
 
 ### Common Options
 - `-p <device>` - Specify serial port
-- `-b <baud>` / `--baud` - Serial baud: `debug()` output and terminal (default: read from the binary, else 2000000)
-- `--downloadbaud <baud>` - Download baud: loading a program only (9600-2000000, default 2000000)
+- `-b <baud>` / `--baud` - Serial baud: `debug()` output and terminal (default: read from the P2 binary, 115200 for a P1 program, else 2000000)
+- `--downloadbaud <baud>` - Download baud: loading a program into a P2 only (9600-2000000, default 2000000; with `--headless`, the `-b` rate if given)
 - `-n` - List available serial ports
-- `-r <file>` - Download to P2 RAM
-- `-f <file>` - Download to P2 Flash
+- `-r <file>` - Download to RAM. With no extension, uses the first of `.bin`, `.binary` and `.eeprom` that exists
+- `-f <file>` - Download to flash (P2) or EEPROM (P1)
 - `--headless` - Run without GUI (ideal for Claude Code and AI agents)
 - `--timeout <sec>` - Auto-exit after duration (headless only)
 - `--end-marker [phrase]` - Auto-exit on phrase (default: END_SESSION or DEBUG_END_SESSION)
@@ -223,13 +225,16 @@ pnut-term-ts -p P9cektn7
 pnut-term-ts -p P9c
 
 # Download to RAM
-pnut-term-ts -r program.binary
+pnut-term-ts -r program.bin
+
+# Propeller 1 program, to EEPROM (recognised by its content)
+pnut-term-ts -f blink.binary
 
 # Custom serial baud (attaching to an already-running P2)
 pnut-term-ts -b 115200 -p P9cektn7
 
 # Slow USB adapter: load at a rate it can hold
-pnut-term-ts -r program.binary --downloadbaud 115200
+pnut-term-ts -r program.bin --downloadbaud 115200
 
 # Headless mode - perfect for Claude Code and AI agent regression testing
 pnut-term-ts --headless -p P9cektn7 -r test.bin --end-marker --timeout 60

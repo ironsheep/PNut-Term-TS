@@ -37,8 +37,8 @@ interface PropPlugEntry {
 
 | Level | File Location | Contents |
 |-------|---------------|----------|
-| **User Global** | `~/.pnut-term-ts/settings.json` | Master list of all known PropPlugs |
-| **Project Local** | `./.pnut-term-ts/settings.json` | Selected PropPlug serial number |
+| **User Global** | `~/.pnut-term-ts-settings.json` (Windows: `%APPDATA%\PNut-Term-TS\settings.json`) | Master list of all known PropPlugs |
+| **Project Local** | `./.pnut-term-ts-settings.json` | Selected PropPlug serial number |
 
 ### Example User Global Settings
 
@@ -118,10 +118,13 @@ Check selection sources (in priority order):
 2. Project setting (selectedPropPlug)
    └─ Match serial number against enumerated devices
        ↓
-3. Auto-detect (single device)
+3. User default (defaultPropPlug)
+   └─ Match serial number against enumerated devices
+       ↓
+4. Auto-detect (single device)
    └─ Use the only available device
        ↓
-4. No selection
+5. No selection
    └─ Prompt user via UI or exit with guidance
 ```
 
@@ -158,11 +161,8 @@ Serial port operations use:
   - context.runEnvironment.selectedPropPlug (device path)
   - context.runEnvironment.controlLine (DTR/RTS)
        ↓
-Reset operations trigger correct line:
-  if (controlLine === 'DTR') toggleDTR()
-  else toggleRTS()
-       ↓
-Update lastUsed timestamp in master list
+Every reset uses that line: on connection, from the
+toolbar, by signal, and at the start of a download
 ```
 
 ## User Interface
@@ -259,7 +259,7 @@ File
 ```
 
 **Behavior**:
-- Shows currently connected devices
+- Shows all known devices
 - Checkmark on currently selected device
 - Selecting switches connection immediately
 - "Manage Devices..." opens Preferences dialog
@@ -372,8 +372,9 @@ deleteKnownPropPlug(serialNumber: string): void
 
 ### 6. Serial Layer (usb.serial.ts, dtrResetManager.ts)
 
-- Use passed controlLine setting
-- No longer read from global preferences
+- One accessor, `resetLine`, decides the line for every reset. `--rts` wins over the saved line
+- The saved line arrives when the port is created, and through `setResetLine()` when the user
+  changes it
 
 ## Migration
 

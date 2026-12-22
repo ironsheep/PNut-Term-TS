@@ -200,15 +200,15 @@ The documentation file could not be found locally. This may happen if:
 
 You can access the complete documentation online at:
 
-- **GitHub Repository**: [PNut-Term-TS](https://github.com/parallaxinc/PNut-Term-TS)
-- **Wiki Pages**: [Documentation Wiki](https://github.com/parallaxinc/PNut-Term-TS/wiki)
+- **GitHub Repository**: [PNut-Term-TS](https://github.com/ironsheep/PNut-Term-TS)
+- **User Guide**: [USER-GUIDE](https://github.com/ironsheep/PNut-Term-TS/blob/main/DOCs/USER-GUIDE.md)
 
 ## Quick Start
 
-1. **Connect Hardware**: Connect your Parallax Propeller 2 device
-2. **Select Port**: Use the Connection menu to select your serial port
-3. **Start Debugging**: Use the Debug menu to open debug windows
-4. **Monitor Output**: View debug output in the various debug windows
+1. **Connect Hardware**: Connect your Propeller 2, or your Propeller 1, over USB
+2. **Select Port**: Use **File > Select PropPlug** if more than one device is connected
+3. **Download**: Choose **RAM** or **FLASH** on the toolbar, then **Download**
+4. **Monitor Output**: The terminal shows what the program prints. A Propeller 2 program's \`debug()\` displays open their own windows
 
 ## Getting Help
 
@@ -228,7 +228,7 @@ Click the "Online Documentation" button below to access the full documentation.
     });
 
     ipcMain.on('doc-open-online', () => {
-      shell.openExternal('https://github.com/parallaxinc/PNut-Term-TS/wiki');
+      shell.openExternal('https://github.com/ironsheep/PNut-Term-TS/blob/main/DOCs/USER-GUIDE.md');
     });
 
     ipcMain.on('doc-reload', () => {

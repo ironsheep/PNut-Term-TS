@@ -44,8 +44,8 @@ jest.mock('../src/classes/downloader', () => ({
 }));
 
 jest.mock('../src/utils/p2DebugHeader', () => ({
+  ...jest.requireActual('../src/utils/p2DebugHeader'),
   __esModule: true,
-  MAX_VALIDATED_BAUD: 2_000_000,
   readDebugHeaderFromFile: jest.fn().mockReturnValue(null) // no debug ROM — adopt nothing
 }));
 

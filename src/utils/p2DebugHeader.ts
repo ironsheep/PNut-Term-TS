@@ -89,6 +89,10 @@ export const MAX_SANE_BAUD = 20_000_000;
  */
 export const MAX_VALIDATED_BAUD = 2_000_000;
 
+/** The rates the P2 boot loader can lock on to (P2 Silicon Doc, serial loader). */
+export const MIN_LOADER_BAUD = 9600;
+export const MAX_LOADER_BAUD = 2_000_000;
+
 export interface P2DebugHeader {
   /** The rate the P2 will actually TRANSMIT debug at (`_baud_`). */
   baud: number;

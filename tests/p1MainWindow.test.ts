@@ -434,6 +434,41 @@ test('shutting down during the load is not reported as a failure', async () => {
   expect(UsbSerial.desiredCommsBaudRate).toBe(2000000);
 });
 
+test('starting a recording while one is running leaves the first one running', async () => {
+  await open();
+  const start = jest.spyOn(window.windowRouter, 'startRecording').mockImplementation(() => undefined);
+  const active = jest.spyOn(window.windowRouter, 'isRecordingActive').mockReturnValue(false);
+  window.startRecording();
+  active.mockReturnValue(true);
+  start.mockImplementation(() => {
+    throw new Error('Recording already in progress');
+  });
+  expect(() => window.startRecording()).not.toThrow();
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ['v1.10.0', 'Update Available'],
+  ['v1.2.0', 'No Updates'],
+  ['v1.1.4', 'No Updates']
+])('the update check in 1.2.0, when the latest release is %s, says %s', async (tag, title) => {
+  jest.doMock('../package.json', () => ({ version: '1.2.0' }));
+  await open();
+  let asked = '';
+  jest.spyOn(jest.requireActual('https') as any, 'get').mockImplementation(((url: string, _options: any, answer: any) => {
+    asked = url;
+    const handlers: Record<string, (chunk?: string) => void> = {};
+    answer({ on: (event: string, handler: any) => (handlers[event] = handler) });
+    handlers.data(JSON.stringify({ tag_name: tag, html_url: '' }));
+    handlers.end();
+    return { on: () => undefined };
+  }) as any);
+  (dialog.showMessageBox as any).mockResolvedValue({ response: 1 });
+  await window.checkForUpdates();
+  expect(asked).toBe('https://api.github.com/repos/ironsheep/PNut-Term-TS/releases/latest');
+  expect(failure().title).toBe(title);
+});
+
 test('the file dialog offers .eeprom files', async () => {
   await open();
   (dialog.showOpenDialog as any).mockResolvedValue({ canceled: true, filePaths: [] });

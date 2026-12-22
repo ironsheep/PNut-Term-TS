@@ -136,14 +136,33 @@ Two things this settled:
 So the fix is **not** reopen-after-reset — an earlier draft of this doc said reopen, which was
 wrong. The fix is to quiesce reads around every reset pulse: `pauseReads()` → toggle → ~15 ms
 for the loader → `resumeReads()`. Implemented in `usb.serial.ts`:
-- `toggleDTR()` / `toggleRTS()` — covers the observe-mode connect reset (`handleSerialOpen`).
-- `requestPropellerVersionForDownload()` wraps its own DTR/RTS sequence the same way.
+- `resetWhileReadIdle(pulse, settleMs)` quiets the port, runs the pulse, waits, and brings the
+  reader back. The P2 download (`requestPropellerVersionForDownload()`) and the Propeller 1
+  load both use it, each with its own pulse and wait.
+- `toggleDTR()` / `toggleRTS()` — the observe-mode connect reset (`handleSerialOpen`). These only
+  pause the reader, on every platform.
 
-macOS/Linux keep the fd valid across the reset and never had the problem; the quiesce is
-harmless there.
+The toolbar and signal resets (`mainWindow.ts`) pulse the line with reads live.
+
+How `resetWhileReadIdle()` quiets the port depends on the platform. Windows pauses its reader and
+keeps the same handle. On macOS and Linux, pausing the stream does not stop the read already
+under way, so the port is reopened with no reader attached.
+
+### The Propeller 1's reset
+
+The P1 boot ROM listens for a host only for a short time after reset, so the timing is fixed:
+
+1. Release the line, wait 5 ms (opening a port may have asserted it), and assert it for 25 ms.
+2. Release it, and bring the reader back 5 ms later.
+3. Send the connect sequence 90 ms after the release, at 115200. Anything received before that
+   is discarded.
+
+Up to three resets are tried. The 25 ms and 90 ms come from the Pascal (`SerialUnit.pas`,
+`ResetHardware`); the two 5 ms waits are PNut-Term-TS's own. None has yet been measured on a
+board.
 
 > Status (2026-07-20): root cause CONFIRMED on hardware; fix follows the PNut reference.
-> - Reads are quiesced around EVERY reset (connect + download), so both observe mode and
+> - Reads are quiesced around the connect and download resets, so both observe mode and
 >   download survive the P2-reset USB blip on Windows. — implemented
 > - Download mode still SKIPPING the redundant connect reset is worthwhile cleanup (don't
 >   reset twice) but is no longer a correctness requirement now that resets are quiesced —
@@ -157,42 +176,32 @@ harmless there.
 
 ## Configuration Hierarchy
 
-1. **Global Default**: `settings.defaultControlLine: 'DTR' | 'RTS'`
-   - "All my devices use DTR" (default)
-   - "All my devices use RTS"
+The first of these that applies decides the line, for every reset: on connection, from the
+toolbar, by signal, and at the start of a P2 or P1 download.
 
-2. **Per-Device Override**: `deviceSettings[deviceId].controlLine: 'DTR' | 'RTS'`
-   - Remembered per USB device ID
-   - Overrides global setting
-
-3. **Runtime Detection**: When possible, auto-detect based on device response
+1. **`--rts`**: RTS, for this session only. Nothing saved for a known device changes.
+2. **PropPlug Management's list** (`knownPropPlugs`, in the user settings): the line saved for the
+   device.
+3. **The per-folder store** (`deviceSettings[deviceId].controlLine`): only for a device that is
+   not on the list.
+4. **DTR**, the Parallax standard.
 
 ## Code Locations
 
-- **DTR Handler**: `mainWindow.ts` - `toggleDTR()`
-- **RTS Handler**: `mainWindow.ts` - `toggleRTS()` 
-- **Parser Sync**: `debuggerMessageParser.ts` - `onDTRReset()` and `onRTSReset()`
+- **The line a reset uses**: `usb.serial.ts` - the `resetLine` accessor. It is set when the port is
+  created, and by `setResetLine()` each time the user changes it
+- **Toolbar resets**: `mainWindow.ts` - `toggleDTR()`, `toggleRTS()`. The toolbar shows only the
+  line in use
+- **Parser Sync**: `dtrResetManager.ts` - `onDTRReset()` and `onRTSReset()`
 - **UI Controls**: HTML generation in `mainWindow.ts`
-- **Settings**: Settings dialog in `mainWindow.ts`
+- **Settings**: `preferencesDialog.ts`, PropPlug Management tab
 
 ## Log Message Examples
 
 ```
-[DTR RESET] Device reset via DTR at 14:30:00.123
---- Debug log cleared, parser synchronized ---
-
-[RTS RESET] Device reset via RTS at 14:30:00.123  
---- Debug log cleared, parser synchronized ---
+[DTR RESET] DTR releasing - reset pulse now
+[RTS RESET] RTS releasing - reset pulse now
 ```
-
-## Implementation TODOs
-
-- [ ] Add `onRTSReset()` method to DebuggerMessageParser
-- [ ] Update UI to show only active control line
-- [ ] Add control line preference to settings
-- [ ] Store per-device control line preferences
-- [ ] Update log messages to indicate DTR vs RTS
-- [ ] Test with both DTR and RTS devices
 
 ## Testing Scenarios
 

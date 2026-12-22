@@ -18,14 +18,18 @@ Our new PNut-Term-TS will show you the following when you specify `-h` or `--hel
 
 PNut-Term-TS: Usage: pnut-term-ts [options]
 
-PNut Terminal TS - v0.9.99
+PNut Terminal TS - v1.1.4
 
 Options:
   -V, --version            Output the version number
-  -f, --flash <fileSpec>   Download to FLASH and run
+  -f, --flash <fileSpec>   Download to FLASH (P2) or EEPROM (P1) and run
   -r, --ram <fileSpec>     Download to RAM and run
-  -b, --debugbaud <rate>   Override the debug baud rate (default: taken from the
-                           binary being downloaded, else 2000000)
+  -b, --baud <rate>        Serial baud rate for DEBUG output and terminal
+                           traffic (300-20000000, default: read from the P2
+                           binary being downloaded, 115200 for a P1 program,
+                           else 2000000)
+  --downloadbaud <rate>    Baud rate used to download to a P2 (9600-2000000,
+                           default: 2000000); a P1 always loads at 115200
   -p, --plug <dvcNode>     Receive serial data from Propeller attached to
                            <dvcNode> (auto-detects if only one USB serial
                            device)
@@ -39,23 +43,29 @@ Options:
   --ide                    IDE mode - minimal UI for VSCode/IDE integration
   --rts                    Use RTS instead of DTR for device reset
   -u, --log-usb-trfc       Enable USB traffic logging (timestamped log file)
+  --usb-counts-only        With -u: log RX timestamps and byte counts only (no
+                           hex dump) — for throughput captures
+  --diag-serial            Log serial-channel troubleshooting detail (reset and
+                           download handshake steps)
   --console-mode           Running with console output - adds delay before close
   --headless               Run without GUI windows (file logging only, for CI/AI
                            agents)
   --timeout <seconds>      Exit after specified seconds (headless mode only)
   --end-marker [phrase]    Exit when phrase seen in output (default: END_SESSION
                            or DEBUG_END_SESSION)
-  --exit-on-end-session    Headed batch mode: exit the app (draining in-flight
-                           saves/logs) on the end-session marker /
-                           DEBUG_END_SESSION
+  --exit-on-end-session    Headed batch mode: exit the app, saves and logs
+                           completed, when a program prints the --end-marker
+                           phrase
   -h, --help               display help for command
 
       Examples:
          $ pnut-term-ts                                          # auto-detects and uses USB serial device (if only one connected)
          $ pnut-term-ts -p P9cektn7                              # run using PropPlug on /dev/tty.usbserial-P9cektn7
          $ pnut-term-ts -r myTopfile.bin                         # download to RAM (auto-detects single USB device)
-         $ pnut-term-ts -r myTopfile                             # ".bin" assumed when no extension given (→ myTopfile.bin)
+         $ pnut-term-ts -r myTopfile                             # no extension: uses the first found of .bin, .binary, .eeprom
          $ pnut-term-ts -r myTopfile.bin -p P9cektn7             # download myTopfile.bin to RAM and run
+         $ pnut-term-ts -r blink.binary                          # a Propeller 1 image is recognised by its content
+         $ pnut-term-ts -f blink.binary                          # ...and written to its EEPROM
          $ pnut-term-ts --ide                                    # IDE mode (auto-detects single USB device)
          $ pnut-term-ts --ide -p P9cektn7                        # IDE mode for VSCode integration
          $ pnut-term-ts --ide --rts -p P9cektn7                  # IDE mode using RTS instead of DTR for device reset
@@ -68,7 +78,7 @@ Options:
          $ pnut-term-ts --headless --end-marker "TEST_DONE"      # Exit when custom phrase seen in output
 
       Headed batch mode (render windows, then auto-exit — e.g. dump bitmaps per file):
-         $ pnut-term-ts -r gen.bin --exit-on-end-session         # Open windows, exit on DEBUG_END_SESSION (drains saves first)
+         $ pnut-term-ts -r gen.bin --exit-on-end-session         # Open windows, exit on END_SESSION or DEBUG_END_SESSION
          $ pnut-term-ts -r gen.bin --exit-on-end-session --end-marker "BATCH_DONE"  # ...exit on a custom phrase
 
       Device Selection:
@@ -89,9 +99,10 @@ These options should already make sense but here's a light-weight recap:
 | Option forms                       | Description                                                    |
 | ---------------------------------- | -------------------------------------------------------------- |
 | <pre>-V, -\-version</pre>          | Shows the PNut Term TS version information                     |
-| <pre>-r, -\-ram {fileSpec}</pre>   | Download binary file to RAM and run                            |
-| <pre>-f, -\-flash {fileSpec}</pre> | Download binary file to FLASH and run                          |
-| <pre>-b, -\-debugbaud {rate}</pre> | **Override** the debug baud rate used for runtime DEBUG communication after download.<br>Normally taken from the binary being downloaded; falls back to 2000000.<br>Precedence: `-b` → the binary's own rate → project settings → user settings → 2000000. |
+| <pre>-r, -\-ram {fileSpec}</pre>   | Download binary file to RAM and run.<br>With no extension, the first of `.bin`, `.binary` and `.eeprom` that exists is used. Whether a file is for a P2 or a P1 is read from its content. |
+| <pre>-f, -\-flash {fileSpec}</pre> | Download binary file to FLASH (P2) or EEPROM (P1) and run      |
+| <pre>-b, -\-baud {rate}</pre>      | Set the serial baud rate, for DEBUG output and terminal traffic. `--debugbaud` is its older name and still works.<br>For a P2, precedence is: `-b` → the binary's own rate → project settings → user settings → 2000000.<br>For a P1 program: `-b` → 115200. |
+| <pre>-\-downloadbaud {rate}</pre>  | Set the rate used to load a program into a P2 (default 2000000). Lower it if downloads fail. A P1 always loads at 115200.<br>With `--headless`, the project and user settings are not used for either rate, and without this option a P2 loads at the `--baud` rate when its loader can hear it. |
 | <pre>-p, -\-plug {dvcNode}</pre>   | Specify USB serial device (auto-detects if only one connected) |
 | <pre>-n, -\-dvcnodes</pre>         | List all available USB serial devices (PropPlug by default)    |
 | <pre>-d, -\-debug</pre>            | Enable debug-level messaging                                   |
@@ -101,6 +112,8 @@ These options should already make sense but here's a light-weight recap:
 | <pre>-\-ide</pre>                  | Enable IDE mode for VSCode/IDE integration                     |
 | <pre>-\-rts</pre>                  | Use RTS instead of DTR for device reset. Works in standalone mode as well as with `--ide`; overrides the per-device setting. A device first seen while `--rts` is active is *recorded* as RTS. |
 | <pre>-u, -\-log-usb-trfc</pre>     | Enable USB traffic logging to timestamped log file             |
+| <pre>-\-usb-counts-only</pre>      | With `-u`, log only receive times and byte counts, with no hex dump |
+| <pre>-\-diag-serial</pre>          | Log the steps of each reset and download, for troubleshooting the connection |
 | <pre>-\-console-mode</pre>         | Add delay before close when running with console output        |
 | <pre>-\-headless</pre>             | Run without GUI windows — file logging only (CI / AI agents)   |
 | <pre>-\-timeout {seconds}</pre>    | Exit after N seconds (**headless only**)                       |
@@ -116,7 +129,8 @@ flag-combination problems are all reported at once.
 - `-r` and `-f` are mutually exclusive.
 - `--timeout` requires `--headless`.
 - `--end-marker` requires `--headless` or `--exit-on-end-session`, and its phrase cannot be empty.
-- `--debugbaud` and `--timeout` must be positive whole numbers.
+- `--baud` takes a whole number from 300 to 20000000, `--downloadbaud` one from 9600 to 2000000,
+  and `--timeout` a positive whole number of seconds.
 - `-p` matches the device path **or** serial number, case-insensitively, and accepts a partial
   match. If it matches no attached device the run **stops** — it does not fall back to
   auto-detect and silently use a different device.
@@ -126,11 +140,13 @@ flag-combination problems are all reported at once.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | Normal exit (including a clean end-session marker) |
-| `1`  | Port error — enumeration failed, or the requested device was not found |
+| `1`  | Port error — enumeration failed, the requested device was not found, or the device stopped responding during the run |
 | `2`  | Usage error — bad command line; nothing was run |
 | `3`  | Download failed |
+| `4`  | Fatal DEBUG display error in the P2 program — a display name that is unusable or duplicated |
+| `70` | Internal error — PNut-Term-TS itself failed (the error is printed) |
 | `124`| Timed out (`--timeout`) |
-| `125`| Flush timeout during shutdown |
+| `125`| The log may be incomplete — the shutdown flush ran long, or output was lost while writing |
 
 ---
 

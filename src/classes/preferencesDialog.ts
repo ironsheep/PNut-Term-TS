@@ -336,8 +336,10 @@ export class PreferencesDialog {
         </select>
       </div>`}
       <div style="font-size: 11px; color: #666; margin-left: 210px; margin-top: -8px; margin-bottom: 12px;">
-        Used only while downloading to the P2. The boot loader accepts 9600&ndash;2000000 and adapts
+        Used only while downloading to a P2. The boot loader accepts 9600&ndash;2000000 and adapts
         automatically &mdash; lower this if your USB adapter cannot sustain 2000000.
+        A Propeller 1 always loads at 115200, and its program is heard at 115200 or the
+        <code>--baud</code> rate.
       </div>
 
       ${isProject ? `<div class="form-group">

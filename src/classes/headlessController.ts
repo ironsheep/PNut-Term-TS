@@ -21,7 +21,12 @@ import { USBTrafficLogger } from './shared/usbTrafficLogger';
 import { Downloader } from './downloader';
 import { ExitCode, SHUTDOWN_DRAIN_TIMEOUT_MS } from '../utils/exitCodes';
 import { waitForQuietLine } from '../utils/tailCapture';
-import { readDebugHeaderFromFile, MAX_VALIDATED_BAUD } from '../utils/p2DebugHeader';
+import {
+  readDebugHeaderFromFile,
+  MAX_LOADER_BAUD,
+  MAX_VALIDATED_BAUD,
+  MIN_LOADER_BAUD
+} from '../utils/p2DebugHeader';
 import { readP1ImageFromFile } from '../utils/p1Image';
 
 export class HeadlessController {
@@ -328,17 +333,18 @@ export class HeadlessController {
 
     // Headless has always downloaded at whatever rate the port is already on — the P2
     // boot loader auto-bauds, so that works. We therefore switch ONLY when the user
-    // explicitly asked for a different download rate; without --downloadbaud this path
-    // is byte-identical to its previous behavior, which is the validated one.
+    // explicitly asked for a different download rate, or when the loader cannot hear the
+    // rate the port is on.
+    const rateBeforeDownload: number = port.getCurrentBaudRate();
+    const loaderHearsIt: boolean = rateBeforeDownload >= MIN_LOADER_BAUD && rateBeforeDownload <= MAX_LOADER_BAUD;
     const explicitDownloadBaud: number | undefined = this.context.runEnvironment.downloadBaudRateFromCLI
       ? this.context.runEnvironment.downloadBaudrate
       : undefined;
-    const rateBeforeDownload: number = port.getCurrentBaudRate();
-    const mustSwitch: boolean = explicitDownloadBaud !== undefined && explicitDownloadBaud !== rateBeforeDownload;
-    if (mustSwitch) {
-      console.log(`[HEADLESS] Switching to download baud ${explicitDownloadBaud} (was ${rateBeforeDownload})`);
-      this.logger.logSystem(`Switching to download baud ${explicitDownloadBaud}`);
-      await port.changeBaudRate(explicitDownloadBaud as number);
+    const downloadBaud: number = explicitDownloadBaud ?? (loaderHearsIt ? rateBeforeDownload : MAX_LOADER_BAUD);
+    if (downloadBaud !== rateBeforeDownload) {
+      console.log(`[HEADLESS] Switching to download baud ${downloadBaud} (was ${rateBeforeDownload})`);
+      this.logger.logSystem(`Switching to download baud ${downloadBaud}`);
+      await port.changeBaudRate(downloadBaud);
     }
 
     try {
