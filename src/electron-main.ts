@@ -276,12 +276,12 @@ app.commandLine.appendSwitch('no-sandbox');
           }
         })();
       } else if (flashFileSpec) {
-        logger.verboseMsg(`Downloading to FLASH: ${flashFileSpec}`);
+        logger.verboseMsg(`Downloading to FLASH or EEPROM: ${flashFileSpec}`);
         void (async () => {
           try {
             await mainWindow.downloadFileFromPath(flashFileSpec, true);
           } catch (error) {
-            logger.errorMsg(`Failed to download to FLASH: ${error}`);
+            logger.errorMsg(`Failed to download to FLASH or EEPROM: ${error}`);
           }
         })();
       }

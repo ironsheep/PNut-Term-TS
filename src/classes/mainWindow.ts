@@ -61,6 +61,7 @@ import { COGLogExporter } from './shared/cogLogExporter';
 import { Downloader } from './downloader';
 import { ExitCode, SHUTDOWN_DRAIN_TIMEOUT_MS } from '../utils/exitCodes';
 import { readDebugHeaderFromFile, MAX_VALIDATED_BAUD } from '../utils/p2DebugHeader';
+import { readP1ImageFromFile } from '../utils/p1Image';
 
 export interface WindowCoordinates {
   xOffset: number;
@@ -96,6 +97,12 @@ export class MainWindow {
   private _deviceNode: string = '';
   private _serialPort: UsbSerial | undefined = undefined;
   private _serialBaud: number = 0; // Will be set from context or preferences in constructor
+  // The rate of the Propeller 1 program last loaded, while it is what the port uses. Kept apart
+  // from _serialBaud so that preferences cannot disturb it and the next P2 download ignores it.
+  private _p1Baud: number | undefined = undefined;
+  private loadingP1: boolean = false;
+  private lineAfterP1Load: 'DTR' | 'RTS' | undefined = undefined; // reset line chosen during a load
+  private p2DownloadsRunning: number = 0;
   // The OTHER rate — what we talk to the P2 BOOT LOADER at during a download.
   // Same precedence shape as _serialBaud (CLI > preference > default); it simply has
   // no binary to adopt from, because nothing in the image says what rate to download AT.
@@ -1527,6 +1534,7 @@ export class MainWindow {
   // this is our serial transmitter!!
   //
   public sendSerialData(data: string | Buffer): void {
+    if (this.refusedDuringP1Load('Sending')) return;
     if (this._serialPort !== undefined) {
       // Convert Buffer to string once (if needed) for all downstream uses
       // Use latin1 encoding to preserve binary bytes (1:1 byte mapping)
@@ -1561,6 +1569,8 @@ export class MainWindow {
   private async openSerialPort(deviceNode: string) {
     this.serialOpenStartedAt = Date.now();
     this.serialConnectFailure = undefined;
+    this._p1Baud = undefined;
+    this.showBaudRate(this._serialBaud);
     UsbSerial.setCommBaudRate(this._serialBaud);
     this.logMessage(`* openSerialPort() - ${deviceNode}`);
 
@@ -1691,8 +1701,7 @@ export class MainWindow {
    * Calculate timeout based on baud rate - time to transmit MAX_LINE_CHARS
    */
   private calculateSyncTimeout(): number {
-    // Get baud rate from UsbSerial static property
-    const baudRate = UsbSerial.desiredCommsBaudRate || this.DEFAULT_BAUD_RATE;
+    const baudRate = this._p1Baud || UsbSerial.desiredCommsBaudRate || this.DEFAULT_BAUD_RATE;
     const bitsPerChar = 10; // Start bit + 8 data bits + stop bit
     const totalBits = this.MAX_LINE_CHARS * bitsPerChar;
     const timeoutMs = (totalBits / baudRate) * 1000;
@@ -2426,6 +2435,11 @@ export class MainWindow {
    * Set the control line mode and update UI
    */
   private setControlLineMode(requested: 'DTR' | 'RTS'): void {
+    if (this.loadingP1) {
+      this.lineAfterP1Load = requested;
+      this.logMessage(`${requested} will be used once the Propeller 1 load ends`);
+      return;
+    }
     const previousMode = this.controlLineMode;
     this.applyResetLine(requested);
     const mode = this.controlLineMode;
@@ -3612,6 +3626,7 @@ export class MainWindow {
 
     ipcMain.on('select-propplug', async (_event: any, serialNumber: string) => {
       this.logConsoleMessage(`[PROPPLUG] User selected device: ${serialNumber}`);
+      if (this.refusedDuringP1Load('Device change')) return;
 
       try {
         // Update user default setting first
@@ -3636,6 +3651,9 @@ export class MainWindow {
         }
 
         const devicePath = selectedDevice.split(',')[0];
+
+        // A load may have started while the devices were being listed
+        if (this.refusedDuringP1Load('Device change')) return;
 
         // Disconnect current device if any
         if (this._serialPort) {
@@ -4079,7 +4097,7 @@ export class MainWindow {
         `
         const baudRate = document.querySelector('#baud-value');
         if (baudRate) {
-          baudRate.textContent = '${this._serialBaud}';
+          baudRate.textContent = '${this._p1Baud ?? this._serialBaud}';
         }
       `,
         'initialize-baud-rate-display'
@@ -6210,6 +6228,7 @@ export class MainWindow {
   private toggleDTRCallCount = 0;
 
   private async toggleDTR(): Promise<void> {
+    if (this.refusedDuringP1Load('Reset')) return;
     // DTR Toggle: State Management (press-on/press-off, NOT auto-toggle)
     this.toggleDTRCallCount++;
     const previousState = this.dtrState;
@@ -6313,6 +6332,7 @@ export class MainWindow {
   }
 
   private async toggleRTS(): Promise<void> {
+    if (this.refusedDuringP1Load('Reset')) return;
     // RTS Toggle: State Management (press-on/press-off, NOT auto-toggle)
     // Same behavior as DTR: Press ON only tracks state, Press OFF triggers hardware pulse
     const previousState = this.rtsState;
@@ -6613,7 +6633,7 @@ export class MainWindow {
 
     const result = await dialog.showOpenDialog(this.mainWindow, {
       title: `Select Binary File to Download to ${target}`,
-      filters: [{ name: 'Binary Files', extensions: ['binary', 'bin', 'binf'] }],
+      filters: [{ name: 'Binary Files', extensions: ['binary', 'bin', 'binf', 'eeprom'] }],
       properties: ['openFile']
     });
 
@@ -6623,8 +6643,50 @@ export class MainWindow {
     }
   }
 
+  /** Anything else on the line during a Propeller 1 load would ruin it. */
+  private refusedDuringP1Load(what: string): boolean {
+    if (this.loadingP1) this.logMessage(`${what} ignored: a Propeller 1 load is under way`);
+    return this.loadingP1;
+  }
+
+  private endP1Load(): void {
+    this.loadingP1 = false;
+    const line = this.lineAfterP1Load;
+    this.lineAfterP1Load = undefined;
+    if (line) this.setControlLineMode(line);
+  }
+
+  /** Let go of a toolbar reset that was pressed once: it holds back all received data. */
+  private releaseToolbarReset(port: UsbSerial): void {
+    if (!this.dtrState && !this.rtsState) return;
+    this.dtrState = false;
+    this.rtsState = false;
+    port.setIgnoreFrontTraffic(false);
+    this.mainWindow?.webContents?.send('update-dtr-state', false);
+    this.mainWindow?.webContents?.send('update-rts-state', false);
+  }
+
+  private showBaudRate(baud: number): void {
+    this.safeExecuteJS(
+      `(() => { const field = document.querySelector('#baud-value'); if (field) field.textContent = '${baud}'; })();`,
+      'show-baud-rate'
+    );
+  }
+
   private async executeDownload(filePath: string, toFlash: boolean, target: string): Promise<void> {
+    if (this.refusedDuringP1Load('Download')) return;
     if (this._serialPort && this.downloader) {
+      // The Propeller 1 loader sets every rate itself: 115200 for the load, the program's rate
+      // after it, the earlier one if it fails. A rate change or a discard here would lose the
+      // program's first output, so each such step below is for a P2 only.
+      const isP1 = readP1ImageFromFile(filePath, toFlash ? 'EEPROM' : 'RAM') !== null;
+      if (isP1) target = `Propeller 1 ${toFlash ? 'EEPROM' : 'RAM'}`;
+      const action = isP1 ? target : toFlash ? 'Flash' : 'Download';
+      if (isP1 && this.p2DownloadsRunning > 0) {
+        this.logMessage('Propeller 1 load ignored: another download is under way');
+        return;
+      }
+      if (!isP1) this.p2DownloadsRunning++;
       // Capture the port reference once. A concurrent shutdown (end-session / SIGINT) tears the
       // serial port down and nulls this._serialPort while the download's async tail (baud-rate
       // restore, garbage clear) is still mid-await — re-reading this._serialPort there derefs
@@ -6640,7 +6702,7 @@ export class MainWindow {
         // The image we are about to download TELLS US the rate the P2 will transmit
         // debug at. Read it rather than guess — this is what makes an in-source
         // DEBUG_BAUD an actual override for this tool. See utils/p2DebugHeader.ts.
-        this.adoptBaudFromBinary(filePath);
+        if (!isP1) this.adoptBaudFromBinary(filePath);
 
         // Get debug baud rate for runtime communication (CLI -b > the binary's own
         // _baud_ > preferences > default).
@@ -6656,7 +6718,10 @@ export class MainWindow {
 
         // FORCE switch to download baud rate - don't trust the debug rate comparison
         // The P2 needs 2Mbps for reliable download
-        if (currentBaud !== downloadBaudRate) {
+        if (isP1) {
+          this.loadingP1 = true;
+          this.releaseToolbarReset(port);
+        } else if (currentBaud !== downloadBaudRate) {
           this.logMessage(`Switching baud rate from ${serialBaudRate} to ${downloadBaudRate} for download`);
           this.logConsoleMessage(`[DOWNLOAD] MUST switch from ${serialBaudRate} to ${downloadBaudRate} for download`);
           await port.changeBaudRate(downloadBaudRate);
@@ -6688,7 +6753,13 @@ export class MainWindow {
         // Download to target (RAM or Flash)
         this.logConsoleMessage(`[DOWNLOAD] Starting download at ${port.getCurrentBaudRate()} baud`);
         const downloadResult = await this.downloader.download(filePath, toFlash);
+        if (isP1) this.endP1Load();
         this.logConsoleMessage(`[DOWNLOAD] Download complete, port at ${port.getCurrentBaudRate()} baud`);
+        if (isP1 && downloadResult.success) {
+          this._p1Baud = port.getCurrentBaudRate();
+          this.showBaudRate(this._p1Baud);
+          this.debugLoggerWindow?.logSystemMessage(`Serial baud ${this._p1Baud} for the Propeller 1 program`);
+        }
 
         // Log download result FIRST (before switching baud rate back)
         if (downloadResult.success) {
@@ -6708,7 +6779,11 @@ export class MainWindow {
         // Skip entirely if a shutdown is already underway — the port is being torn down, so
         // restoring its baud rate is pointless and would race the close (the bug this guards).
         const postDownloadBaud = port.getCurrentBaudRate();
-        if (postDownloadBaud !== serialBaudRate && !this.isShuttingDown) {
+        if (!isP1) {
+          this._p1Baud = undefined;
+          this.showBaudRate(serialBaudRate);
+        }
+        if (!isP1 && postDownloadBaud !== serialBaudRate && !this.isShuttingDown) {
           this.logConsoleMessage(
             `[BAUD RATE] P2 code running! Quickly restoring from ${postDownloadBaud} to serial baud rate ${serialBaudRate}`
           );
@@ -6755,7 +6830,7 @@ export class MainWindow {
           if (this.debugLoggerWindow) {
             this.debugLoggerWindow.logSystemMessage(`BAUD_RATE_RESTORED ${actualBaud} baud (after download)`);
           }
-        } else {
+        } else if (!isP1) {
           // Optimization: Debug baud matches download baud, no switch needed
           this.logConsoleMessage(
             `[BAUD RATE] Serial baud matches download baud (${serialBaudRate}), no switch needed - ready to receive`
@@ -6773,7 +6848,7 @@ export class MainWindow {
           }
 
           this.logMessage(`Successfully downloaded ${path.basename(filePath)} to ${target}`);
-          this.updateRecordingStatus(`${toFlash ? 'Flash' : 'Download'} complete`);
+          this.updateRecordingStatus(`${action} complete`);
 
           // Brief status display then clear
           setTimeout(() => {
@@ -6805,7 +6880,7 @@ export class MainWindow {
           }
 
           this.logMessage(`ERROR: Failed to download to ${target}: ${errorMsg}`);
-          this.updateRecordingStatus(`${toFlash ? 'Flash' : 'Download'} failed`);
+          this.updateRecordingStatus(`${action} failed`);
 
           if (this.context.runEnvironment.exitOnEndSession) {
             // BATCH MODE — nobody is here to click a dialog.
@@ -6858,12 +6933,14 @@ export class MainWindow {
         }
 
         this.logMessage(`ERROR: Failed to download to ${target}: ${errorMsg}`);
-        this.updateRecordingStatus(`${toFlash ? 'Flash' : 'Download'} failed`);
+        this.updateRecordingStatus(`${action} failed`);
 
         // Ensure we restore debug baud rate even on error (skip if shutting down — port is closing)
         try {
           const serialBaudRate = this._serialBaud;
-          if (!this.isShuttingDown) {
+          if (!this.isShuttingDown && !isP1) {
+            this._p1Baud = undefined;
+            this.showBaudRate(serialBaudRate);
             this.logConsoleMessage(`[BAUD RATE] Restoring serial baud rate to ${serialBaudRate} after download error`);
             await port.changeBaudRate(serialBaudRate);
           }
@@ -6886,6 +6963,9 @@ export class MainWindow {
           detail: errorMsg,
           buttons: ['OK']
         });
+      } finally {
+        if (isP1) this.endP1Load();
+        else this.p2DownloadsRunning--;
       }
     } else {
       this.logMessage(`ERROR: Serial port or downloader not initialized`);
@@ -6893,7 +6973,7 @@ export class MainWindow {
       dialog.showMessageBox(this.mainWindow!, {
         type: 'error',
         title: 'Not Connected',
-        message: 'Please connect to a Propeller 2 device first.',
+        message: 'Please connect to a device first.',
         buttons: ['OK']
       });
     }
@@ -6905,7 +6985,7 @@ export class MainWindow {
       description: 'Debug session recording',
       startTime: Date.now(),
       serialPort: this._deviceNode,
-      baudRate: this._serialBaud
+      baudRate: this._p1Baud ?? this._serialBaud
     };
 
     this.windowRouter.startRecording(metadata);
@@ -7692,6 +7772,7 @@ export class MainWindow {
    */
   public async resetHardware(): Promise<void> {
     this.logMessage('[SIGNAL] Hardware reset requested via signal');
+    if (this.refusedDuringP1Load('Reset')) return;
 
     const useRTS = this.controlLineMode === 'RTS';
 
@@ -8013,6 +8094,7 @@ export class MainWindow {
           f.endsWith('.spin') ||
           f.endsWith('.binary') ||
           f.endsWith('.bin') ||
+          f.endsWith('.eeprom') ||
           f === '.pnut-term-ts-settings.json'
       );
     } catch (error) {
