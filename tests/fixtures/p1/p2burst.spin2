@@ -1,0 +1,65 @@
+'' =========================================================================================
+''
+''   File....... p2burst.spin2
+''   Purpose.... Send results, the end marker and more lines through DEBUG with no pause
+''   Authors.... Iron Sheep Productions, LLC
+''   E-mail..... none; see https://github.com/ironsheep/PNut-Term-TS
+''   Started.... Dec 2026
+''   Updated.... 22 Dec 2026
+''
+'' =========================================================================================
+
+{ Description:
+
+   Compile with DEBUG enabled. A complete log ends with "burst complete".
+}
+
+CON ' ---- Clock and Debug Rate ----
+  _clkfreq   = 200_000_000
+  DEBUG_BAUD = 2_000_000
+
+CON ' ---- Lines Sent ----
+  RESULT_LINES = 100
+  AFTER_LINES  = 1_000          ' enough to span many USB reads
+
+PUB main() | lineNbr
+'' Send the whole burst, then stop.
+''
+
+' Local Variables:
+' @local lineNbr - number of the line being sent, from 1
+
+  repeat lineNbr from 1 to RESULT_LINES
+    debug("result ", udec_(lineNbr), " pass")
+  debug("END_SESSION")
+  repeat lineNbr from 1 to AFTER_LINES
+    debug("after marker ", udec_(lineNbr))
+  debug("burst complete")
+
+CON ' ---- License ----
+
+{{
+ -----------------------------------------------------------------------------------------------
+  MIT License
+
+  Copyright (c) 2025 Iron Sheep Productions, LLC
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+ -----------------------------------------------------------------------------------------------
+}}
