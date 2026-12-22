@@ -411,6 +411,19 @@ export class SerialMessageProcessor extends EventEmitter {
   }
 
   /**
+   * Extract and route everything received so far. False if that takes longer than timeoutMs.
+   */
+  public async drain(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    if (!(await this.workerExtractor.drain(timeoutMs))) return false;
+    while (this.pendingPoolIds.length > 0) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return true;
+  }
+
+  /**
    * Get component references (for testing/debugging)
    */
   public getComponents() {

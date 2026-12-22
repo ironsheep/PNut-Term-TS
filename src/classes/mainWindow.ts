@@ -60,6 +60,7 @@ import { PlacementStrategy } from '../utils/windowPlacer';
 import { COGLogExporter } from './shared/cogLogExporter';
 import { Downloader } from './downloader';
 import { ExitCode, SHUTDOWN_DRAIN_TIMEOUT_MS } from '../utils/exitCodes';
+import { TAIL_CAP_MS, TAIL_TOTAL_MS, TailOutcome, waitForQuietLine } from '../utils/tailCapture';
 import { readDebugHeaderFromFile, MAX_VALIDATED_BAUD } from '../utils/p2DebugHeader';
 import { readP1ImageFromFile } from '../utils/p1Image';
 
@@ -150,7 +151,12 @@ export class MainWindow {
   private knownClosedBy: boolean = false; // compilicated determine if closed by app:quit or [x] close
   private immediateLog: boolean = true;
   private isShuttingDown: boolean = false; // Flag to prevent serial processing during shutdown
-  private isDraining: boolean = false; // Guard so the pending-data drain runs at most once
+  // One shutdown and one drain, whoever asks: a later caller waits for the one under way.
+  private shutdownPromise: Promise<void> | undefined = undefined;
+  private drainPromise: Promise<void> | undefined = undefined;
+  private drainFinished: boolean = false;
+  private endTailCapture: () => void = () => undefined; // stops a shutdown's wait for last output
+  private lastSerialRxAt: number = 0;
   private shutdownExitCode: ExitCode = ExitCode.OK; // Final process exit code (escalated to FlushTimeout on drain timeout)
   private termColors: TerminalColor = {
     xmitBGColor: '#FFF8E7', // hex string '#RRGGBB' yellowish pastel
@@ -1371,6 +1377,15 @@ export class MainWindow {
     }
 
     if (app) {
+      // A quit (menu, Cmd+Q, app.quit()) closes every window at once and never emits
+      // window-all-closed, so nothing would be saved and the exit code would be lost. Take the
+      // same way out as every other end; it finishes with app.exit(), which does not come here.
+      app.on('before-quit', (event: any) => {
+        if (!this.mainWindow && !this.shutdownPromise) return;
+        event.preventDefault();
+        void this.gracefulShutdown('quit');
+      });
+
       app.on('window-all-closed', async () => {
         // Shutdown flags and listener removal already done in mainWindow 'close' event
         // This makes the app behave like a single-window application
@@ -1421,6 +1436,9 @@ export class MainWindow {
           }
           this._serialPort = undefined; // Release reference
         }
+
+        // The log's last lines reach the disk before the process ends
+        await LoggerWindow.logFileClosed;
 
         // STEP 5: Quit app with the resolved exit code (0 clean, 125 if a
         // save/log flush timed out — see ExitCode).
@@ -1721,6 +1739,7 @@ export class MainWindow {
     if (this.isShuttingDown) {
       return; // Silently drop data - no logging to avoid spam
     }
+    this.lastSerialRxAt = Date.now();
 
     // Handle received data - can be Buffer (raw bytes) or string (from parser)
 
@@ -5117,6 +5136,14 @@ export class MainWindow {
     // All DOM initialization now consolidated in single handler above (line ~2248)
 
     this.mainWindow!.on('close', (event: any) => {
+      if (this.shutdownPromise && !this.drainFinished) {
+        // A shutdown is still saving files. It closes this window itself when it has finished;
+        // closing now would close the display windows under their saves.
+        event.preventDefault();
+        this.endTailCapture();
+        return;
+      }
+
       // CRITICAL: Set shutdown flags IMMEDIATELY when close begins
       // This prevents serial data from being processed during shutdown
       this.isShuttingDown = true;
@@ -6783,7 +6810,7 @@ export class MainWindow {
           this._p1Baud = undefined;
           this.showBaudRate(serialBaudRate);
         }
-        if (!isP1 && postDownloadBaud !== serialBaudRate && !this.isShuttingDown) {
+        if (!isP1 && postDownloadBaud !== serialBaudRate && !this.shutdownBegun) {
           this.logConsoleMessage(
             `[BAUD RATE] P2 code running! Quickly restoring from ${postDownloadBaud} to serial baud rate ${serialBaudRate}`
           );
@@ -6854,7 +6881,7 @@ export class MainWindow {
           setTimeout(() => {
             this.updateRecordingStatus('Ready');
           }, 2000);
-        } else if (this.isShuttingDown) {
+        } else if (this.shutdownBegun) {
           // The serial host is killed as part of an intentional shutdown (close() → child.kill(),
           // a non-zero/signal exit), which rejects any in-flight download op with
           // "serial host closed (shutdown)". On a scripted download→run→shutdown→next batch this
@@ -6917,7 +6944,7 @@ export class MainWindow {
         // Benign teardown: an intentional shutdown killed the serial host mid-download
         // (rejection flagged serialHostClosed, or we're already shutting down). Don't surface a
         // "Failed to download" error/dialog — it's expected on scripted download→…→shutdown runs.
-        if (this.isShuttingDown || (error as any)?.serialHostClosed) {
+        if (this.shutdownBegun || (error as any)?.serialHostClosed) {
           this.logConsoleMessage(`[DOWNLOAD] Download interrupted by shutdown (benign): ${errorMsg}`);
           return;
         }
@@ -6938,7 +6965,7 @@ export class MainWindow {
         // Ensure we restore debug baud rate even on error (skip if shutting down — port is closing)
         try {
           const serialBaudRate = this._serialBaud;
-          if (!this.isShuttingDown && !isP1) {
+          if (!this.shutdownBegun && !isP1) {
             this._p1Baud = undefined;
             this.showBaudRate(serialBaudRate);
             this.logConsoleMessage(`[BAUD RATE] Restoring serial baud rate to ${serialBaudRate} after download error`);
@@ -7840,10 +7867,14 @@ export class MainWindow {
    * code to FlushTimeout so the launcher learns output may be incomplete.
    * Idempotent — safe to call from more than one shutdown path.
    */
-  private async drainPendingData(timeoutMs: number = SHUTDOWN_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (this.isDraining) return;
-    this.isDraining = true;
+  private drainPendingData(timeoutMs: number = SHUTDOWN_DRAIN_TIMEOUT_MS): Promise<void> {
+    this.drainPromise ??= this.runDrain(timeoutMs).finally(() => {
+      this.drainFinished = true;
+    });
+    return this.drainPromise;
+  }
 
+  private async runDrain(timeoutMs: number): Promise<void> {
     // Stop ingest first so no NEW save/log work can start mid-drain.
     this.isShuttingDown = true;
     if (this._serialPort) {
@@ -7927,16 +7958,76 @@ export class MainWindow {
    * Returns the code the process will exit with.
    */
   public reportInternalError(): ExitCode {
-    if (!this.isShuttingDown && this.shutdownExitCode === ExitCode.OK) {
+    if (!this.shutdownBegun && this.shutdownExitCode === ExitCode.OK) {
       this.shutdownExitCode = ExitCode.InternalError;
     }
     return this.shutdownExitCode;
   }
 
-  public async gracefulShutdown(reason: string = 'signal'): Promise<void> {
+  /** The run's outcome is decided. isShuttingDown follows only once received data is ignored. */
+  private get shutdownBegun(): boolean {
+    return this.isShuttingDown || this.shutdownPromise !== undefined;
+  }
+
+  public gracefulShutdown(reason: string = 'signal'): Promise<void> {
     this.logMessage(`[SIGNAL] Graceful shutdown initiated: ${reason}`);
+    const programEnded = reason === 'end-session';
+    // Only the program's own end is worth waiting on for more output; anything else is a
+    // request to stop now, and also stops a wait already under way.
+    if (!programEnded) this.endTailCapture();
+    this.shutdownPromise ??= this.runShutdown(programEnded);
+    return this.shutdownPromise;
+  }
+
+  /**
+   * The program said it has ended. Go on receiving until its last output is in the log, for
+   * TAIL_TOTAL_MS at most, or until endTailCapture() is called.
+   */
+  private async captureTail(): Promise<void> {
+    const started = Date.now();
+    let stopped = false;
+    const stop = new Promise<void>((resolve) => {
+      this.endTailCapture = () => {
+        stopped = true;
+        resolve();
+      };
+    });
+    const capture = async (): Promise<void> => {
+      const remaining = (): number => Math.max(0, TAIL_TOTAL_MS - (Date.now() - started));
+      let line: TailOutcome;
+      let extracted: boolean;
+      let drainedUpTo: number;
+      do {
+        line = await waitForQuietLine(
+          () => this.lastSerialRxAt,
+          () => stopped,
+          Math.min(TAIL_CAP_MS, remaining())
+        );
+        if (stopped) return;
+        drainedUpTo = this.lastSerialRxAt;
+        extracted = await this.serialProcessor.drain(remaining());
+        // Receiving goes on during the drain, and what came in then may still be held
+      } while (!stopped && line === 'quiet' && extracted && this.lastSerialRxAt !== drainedUpTo);
+      if (stopped || (line === 'quiet' && extracted)) return;
+      const why =
+        line === 'quiet'
+          ? 'Some output received before the shutdown had not been processed'
+          : 'The program was still sending when the shutdown stopped listening';
+      this.debugLoggerWindow?.logSystemMessage(`${why}; output may be missing from the end of this log`);
+    };
+    await Promise.race([capture(), stop]);
+  }
+
+  private async runShutdown(programEnded: boolean): Promise<void> {
+    // A shutdown that hangs must still end the process. Never cleared: the normal exit gets
+    // there first.
+    setTimeout(() => {
+      app?.exit(this.shutdownExitCode === ExitCode.OK ? ExitCode.FlushTimeout : this.shutdownExitCode);
+    }, SHUTDOWN_DRAIN_TIMEOUT_MS + 6000).unref?.();
 
     try {
+      if (programEnded) await this.captureTail();
+
       // Drain all precious data BEFORE tearing anything down (no truncation).
       await this.drainPendingData();
 
@@ -7956,6 +8047,11 @@ export class MainWindow {
       // concurrent native closes racing the @serialport poller during shutdown,
       // which aborted the process (SIGABRT) on automated --exit-on-end-session
       // runs. UsbSerial.close() is also idempotent as a second line of defense.
+
+      // Any window left open (Help, a test grid) would keep window-all-closed from coming
+      for (const other of BrowserWindow?.getAllWindows?.() ?? []) {
+        if (other !== this.mainWindow && !other.isDestroyed()) other.destroy();
+      }
 
       // Close main window — triggers window-all-closed, which closes the serial
       // port (awaited) and performs the final app.exit() with shutdownExitCode.

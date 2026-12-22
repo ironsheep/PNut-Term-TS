@@ -20,6 +20,7 @@ import { HeadlessFileLogger } from './shared/headlessFileLogger';
 import { USBTrafficLogger } from './shared/usbTrafficLogger';
 import { Downloader } from './downloader';
 import { ExitCode, SHUTDOWN_DRAIN_TIMEOUT_MS } from '../utils/exitCodes';
+import { waitForQuietLine } from '../utils/tailCapture';
 import { readDebugHeaderFromFile, MAX_VALIDATED_BAUD } from '../utils/p2DebugHeader';
 import { readP1ImageFromFile } from '../utils/p1Image';
 
@@ -38,8 +39,6 @@ export class HeadlessController {
   // logged until then.
   private captureClosed: boolean = false;
   private lastDataAt: number = 0;
-  private static readonly TAIL_QUIET_MS = 50;
-  private static readonly TAIL_CAP_MS = 500;
   // Set when initiateShutdown() has run to completion. run() installs `resolveRun`
   // only AFTER the (optional) download returns, so a shutdown that starts and
   // finishes while that download is still in flight would find no resolver and drop
@@ -254,27 +253,17 @@ export class HeadlessController {
   }
 
   /**
-   * Keep capturing after a shutdown begins until the line has been quiet for
-   * TAIL_QUIET_MS, or TAIL_CAP_MS has passed. Output still in flight when the marker,
-   * the timeout or Ctrl-C lands (in the USB adapter, the OS buffer, the next read) gets
-   * to the log instead of being dropped or flushed away by the port close.
+   * Keep capturing after a shutdown begins until the line is quiet, so that output still in
+   * flight when the marker, the timeout or Ctrl-C lands gets to the log.
    */
-  private async waitForQuietLine(): Promise<void> {
+  private async captureTail(): Promise<void> {
     const started = Date.now();
-    for (;;) {
-      const now = Date.now();
-      if (now - Math.max(this.lastDataAt, started) >= HeadlessController.TAIL_QUIET_MS) {
-        return;
-      }
-      if (now - started >= HeadlessController.TAIL_CAP_MS) {
-        const text =
-          `The P2 was still transmitting ${now - started} ms after the shutdown began; ` +
-          `output after this point is not in the log`;
-        console.log(`[HEADLESS] ${text}`);
-        this.logger.logSystem(text);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
+    if ((await waitForQuietLine(() => this.lastDataAt)) === 'still-sending') {
+      const text =
+        `The P2 was still transmitting ${Date.now() - started} ms after the shutdown began; ` +
+        `output after this point is not in the log`;
+      console.log(`[HEADLESS] ${text}`);
+      this.logger.logSystem(text);
     }
   }
 
@@ -637,7 +626,7 @@ export class HeadlessController {
     if (this.serialPort) {
       // Capture what is still arriving before closing: the close discards the OS receive
       // buffer, and output in flight when the run ended is often the part that matters.
-      await this.waitForQuietLine();
+      await this.captureTail();
       this.captureClosed = true;
     }
     // Re-read the field: the wait above is an await.

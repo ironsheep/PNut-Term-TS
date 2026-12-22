@@ -105,6 +105,10 @@ export class LoggerWindow extends DebugWindowBase {
   // Message buffering for race condition protection
   private pendingLogMessages: string[] = [];
   private logFileReady: boolean = false;
+  private logHeaderWritten: boolean = false;
+  private openLogTimer: NodeJS.Timeout | null = null; // set until the log file is created
+  /** Settles once the log closed last is on disk. Exiting sooner can cut its end off. */
+  public static logFileClosed: Promise<void> = Promise.resolve();
   private rendererReady: boolean = false; // Track when renderer DOM is ready for IPC
 
   // Line reassembly: accumulate partial chunks until CR/LF confirms a complete line
@@ -190,8 +194,9 @@ export class LoggerWindow extends DebugWindowBase {
 
     // Initialize log file after window is created
     // This ensures MainWindow has time to set up event listeners
-    setTimeout(() => {
+    this.openLogTimer = setTimeout(() => {
       if (ENABLE_CONSOLE_LOG) console.log('[DEBUG LOGGER] Initializing log file...');
+      this.openLogTimer = null;
       this.initializeLogFile();
     }, 100);
 
@@ -229,6 +234,14 @@ export class LoggerWindow extends DebugWindowBase {
     return LoggerWindow.instance;
   }
 
+  private writeLogHeader(file: fs.WriteStream, onWritten?: (err?: Error | null) => void): void {
+    this.logHeaderWritten = true;
+    file.write(`=== Debug Logger Session Started at ${getFormattedDateTimeISO()} ===\n`);
+    file.write(`PNut-Term-TS: v${APP_VERSION}\n`); // record the exact app version for the log's regression/release-notes use
+    file.write(`Program: debug\n`);
+    file.write(`=====================================\n\n`, onWritten);
+  }
+
   /**
    * Initialize log file for capturing debug output
    */
@@ -246,21 +259,21 @@ export class LoggerWindow extends DebugWindowBase {
       this.logConsoleMessage('[DEBUG LOGGER] Log file path:', this.logFilePath);
 
       // Create write stream
-      this.logFile = fs.createWriteStream(this.logFilePath, { flags: 'a' });
+      const file = fs.createWriteStream(this.logFilePath, { flags: 'a' });
+      this.logFile = file;
+      this.logHeaderWritten = false;
       this.logConsoleMessage('[DEBUG LOGGER] Write stream created successfully');
 
       // Wait for the stream to be ready before writing
-      this.logFile.once('open', (fd) => {
+      file.once('open', (fd) => {
         this.logConsoleMessage('[DEBUG LOGGER] Write stream opened with fd:', fd);
+        if (this.logFile !== file) return; // closed, or replaced by a newer log, before it opened
 
         // Write header and force flush to ensure file is created
-        this.logFile!.write(`=== Debug Logger Session Started at ${getFormattedDateTimeISO()} ===\n`);
-        this.logFile!.write(`PNut-Term-TS: v${APP_VERSION}\n`); // record the exact app version for the log's regression/release-notes use
-        this.logFile!.write(`Program: ${basename}\n`);
-        this.logFile!.write(`=====================================\n\n`, (err) => {
+        this.writeLogHeader(file, (err) => {
           if (err) {
             console.error('[DEBUG LOGGER] Failed to write header:', err);
-          } else {
+          } else if (this.logFile === file) {
             this.logConsoleMessage('[DEBUG LOGGER] Log file header written and flushed');
 
             // Now we can safely sync since fd is available
@@ -1900,16 +1913,22 @@ export class LoggerWindow extends DebugWindowBase {
     // Flush any partial line waiting for more data
     this.flushLogLineAccumulator();
 
-    // Flush any pending writes
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer);
-      this.flushWriteBuffer();
+    if (this.openLogTimer) {
+      clearTimeout(this.openLogTimer);
+      this.openLogTimer = null;
+      this.initializeLogFile();
     }
 
     // Close log file
-    if (this.logFile && !this.logFile.destroyed && this.logFile.writable) {
-      this.logFile.write(`\n=== Debug Logger Session Ended at ${getFormattedDateTimeISO()} ===\n`);
-      this.logFile.end();
+    const file = this.logFile;
+    if (file && !file.destroyed && file.writable) {
+      // Lines logged before the file opened are still waiting. The stream holds what is written
+      // to it until it opens, so the header and those lines can go to it now.
+      if (!this.logHeaderWritten) this.writeLogHeader(file);
+      this.flushPendingMessages();
+      this.flushWriteBuffer();
+      file.write(`\n=== Debug Logger Session Ended at ${getFormattedDateTimeISO()} ===\n`);
+      LoggerWindow.logFileClosed = new Promise((resolve) => file.end(() => resolve()));
       this.logFile = null;
       this.logConsoleMessage('[DEBUG LOGGER] Log file closed');
     }

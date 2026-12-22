@@ -43,6 +43,7 @@ function logConsoleMessage(...args: any[]): void {
 let buffer: SharedCircularBuffer | null = null;
 let messagePool: SharedMessagePool | null = null;
 let core: ExtractionCore | null = null;
+let drainRequest: number | null = null; // id of main's unanswered request to extract everything
 
 // [#30] Periodic RX stats (gated by main via the 'init' msg from PNUT_RX_STATS=1). When on, the
 // worker logs extraction count, backpressure activations, and a true pool-occupancy SAB scan
@@ -74,7 +75,13 @@ function maybeLogRxStats(): void {
  * between ticks.
  */
 function autonomousLoop(): void {
-  if (core) {
+  if (core && drainRequest !== null) {
+    // Posted after every message extracted, so main has them all when it sees this.
+    if (core.finish()) {
+      parentPort!.postMessage({ type: 'drained', id: drainRequest });
+      drainRequest = null;
+    }
+  } else if (core) {
     core.pump();
   }
 
@@ -159,6 +166,10 @@ parentPort.on('message', (msg: any) => {
       // itself was already reset on the main side.
       if (core) core.onClear();
       logConsoleMessage('Cleared stashed message on buffer clear');
+      break;
+
+    case 'drain':
+      drainRequest = msg.id;
       break;
 
     case 'shutdown':

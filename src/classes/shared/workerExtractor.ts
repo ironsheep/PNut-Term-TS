@@ -60,6 +60,7 @@ export class WorkerExtractor extends EventEmitter {
   private pendingRingBytes: number = 0;
   private ringQueueHighWater: number = 0;
   private ringDrainScheduled: boolean = false;
+  private lastDrainId: number = 0;
   // [#30] Keep the SAB ring at most HALF full and hold the rest of the backlog in pendingRingChunks
   // (main's race-free JS heap). A near-FULL SPSC ring couples producer (main tail) and consumer
   // (worker head) tightly enough that the buffer's non-atomic space read can let a write clobber
@@ -219,6 +220,10 @@ export class WorkerExtractor extends EventEmitter {
         this.emit('messageExtracted', msg.poolId);
         break;
 
+      case 'drained':
+        this.emit('drained', msg.id);
+        break;
+
       case 'error':
         WorkerExtractor.logConsoleMessage('[WorkerExtractor] Worker reported error:', msg.error);
         this.emit('workerError', new Error(msg.error));
@@ -303,6 +308,32 @@ export class WorkerExtractor extends EventEmitter {
       this.ringDrainScheduled = false;
       this.flushPendingRing();
       if (this.pendingRingChunks.length > 0) this.scheduleRingDrain();
+    });
+  }
+
+  /**
+   * Have the worker extract everything received so far, a last line with no ending included. True
+   * once every message has been emitted here; false if that takes longer than timeoutMs.
+   */
+  public async drain(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.pendingRingChunks.length > 0) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const id = ++this.lastDrainId;
+    return new Promise((resolve) => {
+      const finish = (drained: boolean): void => {
+        clearTimeout(timer);
+        this.off('drained', onDrained);
+        resolve(drained);
+      };
+      const onDrained = (answered: number): void => {
+        if (answered === id) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), Math.max(0, deadline - Date.now()));
+      this.on('drained', onDrained);
+      this.worker.postMessage({ type: 'drain', id });
     });
   }
 

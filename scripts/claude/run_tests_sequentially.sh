@@ -140,6 +140,8 @@ run_test "tests/p1Loader.test.ts"
 run_test "tests/p1Download.test.ts"
 run_test "tests/p1Headless.test.ts"
 run_test "tests/p1MainWindow.test.ts"
+run_test "tests/guiTailCapture.test.ts"
+run_test "tests/extractionFinish.test.ts"
 run_test "tests/loggerCOGWinEndSession.test.ts"
 # §5a sweep (2026-06-01): of 110 unregistered tests/*.test.ts, only these 7 still
 # pass — the other 103 fail at suite-load (import refactored-away/renamed modules,

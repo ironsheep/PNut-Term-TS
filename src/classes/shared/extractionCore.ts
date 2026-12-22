@@ -194,6 +194,7 @@ export class ExtractionCore {
   // When CR/LF appears at buffer end, wait for this timeout before extracting
   // to distinguish "waiting for next USB packet" from "transmission complete"
   private static readonly IDLE_TIMEOUT_MS = 50; // 50ms idle time means transmission is complete
+  private static readonly REST_PIECE_BYTES = 4096; // finish() emits an unfinished rest in pieces that fit any slot
   private lastBufferActivity: number = 0; // Timestamp of last new data written to buffer
   private lastKnownTailPosition: number = -1; // Track buffer write position to detect new data
 
@@ -476,6 +477,44 @@ export class ExtractionCore {
     if ((hasData || this.stashedMessage) && !this.isExtracting) {
       this.extractMessages();
     }
+  }
+
+  /**
+   * No more data is coming: extract what is left, including a last line with no ending, which
+   * pump() holds for ever. Call repeatedly until it returns true (everything has been emitted).
+   *
+   * The unfinished rest is emitted as text, never as a display command, which would be acted on
+   * half received. An unfinished debugger packet is dropped: it is neither text nor usable.
+   */
+  public finish(): boolean {
+    const before = this.extractionCount;
+    this.pump();
+    if (this.stashedMessage || this.extractionCount !== before) {
+      return false; // more complete messages may follow
+    }
+    if (!this.buffer.hasData()) {
+      return true;
+    }
+    if (this.now() - this.lastBufferActivity < ExtractionCore.IDLE_TIMEOUT_MS) {
+      return false; // a line ending at the end of the ring is accepted only once idle
+    }
+    if (this.debugPhase3Cog !== null || (this.inDebugSession && this.headLooksLikePhase1Header())) {
+      return true;
+    }
+    while (this.buffer.hasData()) {
+      const data = this.takeWhole(Math.min(this.buffer.getUsedSpace(), ExtractionCore.REST_PIECE_BYTES))!;
+      const kind = this.classifyMessage(data);
+      const isCogText = kind !== null && kind >= SharedMessageType.COG0_MESSAGE && kind <= SharedMessageType.COG7_MESSAGE;
+      const type = isCogText ? kind : SharedMessageType.TERMINAL_OUTPUT;
+      const slot = this.messagePool.acquire(data.length);
+      if (!slot) {
+        this.stashedMessage = { data, type };
+        this.poolBackpressureEvents++;
+        return false;
+      }
+      this.writeMessageToSlot(slot, data, type);
+    }
+    return true;
   }
 
   // ── Boundary detection ────────────────────────────────────────────────────
