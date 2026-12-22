@@ -235,6 +235,8 @@ context-keys-to-restore.txt
 /scripts/claude
 /scripts/archive-old-builds
 AGENTS.md
+.agents/
+.codex/
 CLAUDE.md
 WE-ARE-HERE.txt
 PROJECT_STATE_DUMP_20251101_185036.md
