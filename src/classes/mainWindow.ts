@@ -11,7 +11,7 @@ let app: any, BrowserWindow: any, Menu: any, MenuItem: any, dialog: any, electro
 // Only load Electron if we're actually in an Electron environment
 if (process.versions && process.versions.electron) {
   try {
-    const electronImport = eval("require('electron')");
+    const electronImport = require('electron');
     app = electronImport.app;
     BrowserWindow = electronImport.BrowserWindow;
     Menu = electronImport.Menu;
