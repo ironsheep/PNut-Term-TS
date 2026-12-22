@@ -43,6 +43,10 @@ import { dialog, ipcMain } from 'electron';
 
 import { MainWindow } from '../src/classes/mainWindow';
 import { LoggerWindow } from '../src/classes/loggerWin';
+import { ExtractionCore } from '../src/classes/shared/extractionCore';
+import { SharedCircularBuffer } from '../src/classes/shared/sharedCircularBuffer';
+import { SharedMessagePool } from '../src/classes/shared/sharedMessagePool';
+import { WindowRouter } from '../src/classes/shared/windowRouter';
 import { UsbSerial } from '../src/utils/usb.serial';
 import { createMockBrowserWindow } from './shared/mockHelpers';
 import { setupDebugWindowTests } from './shared/debugWindowTestUtils';
@@ -161,6 +165,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  WindowRouter.resetInstance(); // it keeps the first context it is given
   jest.restoreAllMocks();
   clearPorts();
   jest.useRealTimers();
@@ -248,6 +253,35 @@ test('a failed load in a batch run ends it with exit code 3 and no dialog', asyn
   expect(window.shutdownExitCode).toBe(3);
   expect(window.gracefulShutdown).toHaveBeenCalledWith('download-failed');
   expect(failure()).toBeUndefined();
+});
+
+test('a batch run ends with exit code 0 when the P1 program prints the marker', async () => {
+  await open({ exitOnEndSession: true, headlessEndMarker: ['END_SESSION'] });
+  // The extraction worker's own engine, run here: the worker needs real time, the chip simulated
+  const ring = new SharedCircularBuffer(1 << 16);
+  const pool = new SharedMessagePool();
+  const core = new ExtractionCore(ring, pool, (id) => {
+    const slot = pool.get(id);
+    window.windowRouter.routeTextMessage({ type: slot.readType(), data: slot.readData(), timestamp: 0 });
+    pool.release(id);
+  });
+  window.serialProcessor.receiveData = (data: Buffer) => {
+    heard.push(Buffer.from(data));
+    ring.appendAtTail(Uint8Array.from(data));
+  };
+  window.serialProcessor.drain = async () => core.finish();
+  const pump = setInterval(() => core.pump(), 5);
+  try {
+    chip({ programOutput: Buffer.from('1 passed\r\nEND_SESSION\r\nbye\r\n') });
+    await download();
+    await jest.advanceTimersByTimeAsync(500);
+    await window.shutdownPromise;
+  } finally {
+    clearInterval(pump);
+  }
+  expect(text()).toBe('1 passed\r\nEND_SESSION\r\nbye\r\n');
+  expect(window.mainWindow.close).toHaveBeenCalledTimes(1);
+  expect(window.shutdownExitCode).toBe(0);
 });
 
 test('an unusable image is refused with its reason', async () => {

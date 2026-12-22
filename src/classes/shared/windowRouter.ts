@@ -476,6 +476,19 @@ export class WindowRouter extends EventEmitter {
   }
 
   /**
+   * With --exit-on-end-session, a line of the program's text holding a marker phrase ends the
+   * session (the phrases are shared with headless). Never called for display commands, which are
+   * not text, nor for DEBUG_END_SESSION's own byte, which needs no option.
+   */
+  private checkEndMarker(text: string, cogId: number): void {
+    if (!this.context?.runEnvironment.exitOnEndSession) return;
+    if (this.context.runEnvironment.headlessEndMarker?.some((marker) => text.includes(marker))) {
+      this.logConsoleMessage(`[ROUTER] end-session marker phrase detected: ${text}`);
+      this.emit('debugEndSession', { cogId, timestamp: Date.now() });
+    }
+  }
+
+  /**
    * Route text message (Cog messages, backtick commands, terminal output)
    *
    * CLEAN ARCHITECTURE: Messages are already classified by worker thread.
@@ -562,15 +575,8 @@ export class WindowRouter extends EventEmitter {
         this.logConsoleMessage(`[ROUTER] DEBUG_END_SESSION sentinel (0x1B) detected in COG${cogId ?? '?'} message`);
         this.emit('debugEndSession', { cogId: cogId ?? 0, timestamp: Date.now() });
       }
-      // Headed batch mode: also honor a configurable end-session STRING marker
-      // (shared with headless). Per-message substring scan — the canonical
-      // signal remains the 0x1B sentinel above; this catches custom phrases.
-      else if (this.context?.runEnvironment.exitOnEndSession) {
-        const markers = this.context.runEnvironment.headlessEndMarker;
-        if (markers && markers.some((m) => text.includes(m))) {
-          this.logConsoleMessage(`[ROUTER] end-session marker phrase detected in COG${cogId ?? '?'} message`);
-          this.emit('debugEndSession', { cogId: cogId ?? 0, timestamp: Date.now() });
-        }
+      else {
+        this.checkEndMarker(text, cogId ?? 0);
       }
 
       // Always route to DebugLogger window for logging (ONE place - no duplicates)
@@ -608,6 +614,7 @@ export class WindowRouter extends EventEmitter {
     // 3. TERMINAL OUTPUT and INVALID_COG - Route to DebugLogger AND blue terminal
     else if (messageType === SharedMessageType.TERMINAL_OUTPUT || messageType === SharedMessageType.INVALID_COG) {
       this.logger.debug('ROUTE', `Routing terminal/invalid output: ${text.substring(0, 50)}...`);
+      this.checkEndMarker(text, 0);
 
       // Route to DebugLogger for record
       const loggerWindow = this.windows.get('logger');

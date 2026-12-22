@@ -138,6 +138,15 @@ test('output after the marker, in the same read, is in the log', async () => {
   expect(window.shutdownExitCode).toBe(0);
 });
 
+test('a marker in plain terminal output ends the run, and its line is in the log', async () => {
+  await open();
+  receive('one\r\nEND_SESSION\r\ntwo\r\n');
+  await shutdownStarted();
+  await window.shutdownPromise;
+  expect((await log()).lines).toEqual(['one', 'END_SESSION', 'two']);
+  expect(window.shutdownExitCode).toBe(0);
+});
+
 test('output arriving in later reads is in the log, to a last line with no ending', async () => {
   await open();
   receive(`Cog0  one\r\n${MARKER}`);

@@ -129,6 +129,31 @@ describe('router: the constant ends the session with no flag', () => {
   });
 });
 
+describe('router: a marker phrase in plain terminal output', () => {
+  const env = { exitOnEndSession: true, headlessEndMarker: ['END_SESSION', 'DEBUG_END_SESSION'] };
+
+  test.each([
+    ['END_SESSION', ['result 1\r\nEND_SESSION\r\n'], env],
+    ['DEBUG_END_SESSION', ['DEBUG_END_SESSION\r\n'], env],
+    ['inside a line', ['all done: END_SESSION, bye\r\n'], env],
+    ['a custom phrase', ['TEST DONE\r\n'], { exitOnEndSession: true, headlessEndMarker: ['TEST DONE'] }],
+    ['split across two reads', ['END_SE', 'SSION\r\n'], env]
+  ])('ends the run once: %s', (_name, chunks, runEnvironment) => {
+    const messages = extract(chunks);
+    expect(messages.every((m) => m.type === SharedMessageType.TERMINAL_OUTPUT)).toBe(true);
+    expect(routeAndCount(messages, runEnvironment)).toBe(1);
+  });
+
+  test.each([
+    ['without --exit-on-end-session', ['END_SESSION\r\n'], { headlessEndMarker: ['END_SESSION'] }],
+    ['a different phrase', ['END_SESSION\r\n'], { exitOnEndSession: true, headlessEndMarker: ['TEST DONE'] }],
+    ['a display command holding it', ['`TERM END_SESSION\r\n`MyWin "END_SESSION"\r\n'], env],
+    ['the constant’s byte alone', ['\x1b\r\n'], env]
+  ])('does not end it: %s', (_name, chunks, runEnvironment) => {
+    expect(routeAndCount(extract(chunks), runEnvironment)).toBe(0);
+  });
+});
+
 describe('headless logger: the constant ends the run with no --end-marker', () => {
   function makeLogger(endMarkers: string[] = []): any {
     const logger: any = new HeadlessFileLogger({ runEnvironment: { headlessEndMarker: endMarkers.length ? endMarkers : undefined } } as any);

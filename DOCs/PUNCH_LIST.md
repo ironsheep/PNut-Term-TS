@@ -134,6 +134,20 @@ No bytes are lost in either case.
   first line-end byte in it**, because debugger framing is armed by the banner. The P2 normally sends
   the banner first; attaching to a program already running would not see one.
 
+- [ ] **Plain text sent straight after a backtick command is joined to it** when its line starts with
+  anything but a backtick, `C`, `0xDB` or `0x01`-`0x10` (`looksLikeMessageStart`; the strict rule
+  protects `SPRITEDEF` data). The text is handled as part of the command, so an end marker such as
+  `END_SESSION` there does not end a GUI run. `debug("END_SESSION")` is not affected: its line starts
+  with `Cog`. Found by reading.
+
+### P3 - An earlier program's end marker can end a new run (raised 2026-12-22)
+
+- [ ] **A run that downloads can end, with exit code 0, before its program is loaded.** If the board is
+  still running a program that keeps printing the marker or sending `DEBUG_END_SESSION`, one that
+  arrives between the port opening and the download's reset (about 50 ms) ends the run. GUI and
+  headless alike. Found by reading; not reproduced. Likely fix: with `-r` or `-f`, honour no end of
+  session until the download has reset the chip.
+
 ### P3 - A discard that overlaps a second download can leave the port with no reader (raised 2026-12-22)
 
 - [ ] **macOS and Linux: nothing more is received until the port is reopened.** `clearGarbageBytes()`
