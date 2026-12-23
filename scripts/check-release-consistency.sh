@@ -14,7 +14,8 @@
 #
 # TWO STRENGTHS, ON PURPOSE
 #   HARD (exit 1)  — mechanical facts with one right answer: version stamps, changelog
-#                    heading, the workflow's own parse. No judgement, so no reason to waive.
+#                    heading, the workflow's own parse, and the countable rules of the
+#                    changelog voicing guide. No judgement, so no reason to waive.
 #   ADVISORY       — content drift from the doc instrument. Reported, never fatal: a doc
 #                    checker wired as a hard gate gets disabled the first time it blocks an
 #                    urgent fix, and then detects nothing forever.
@@ -111,6 +112,51 @@ if [[ -z "${SUMMARY_LINE// }" ]]; then
 else
   note "This release: ${SUMMARY_LINE:0:100}"
 fi
+
+# ---------------------------------------------------------------- changelog voicing
+# The entry being released follows the changelog voicing guide (central:changelog-voicing,
+# released mode, class 2). HARD for the rules a script can judge: section names, words per
+# entry, and phrases the guide bans. Older entries are history and are not checked.
+# What needs a reader is printed as a reminder, so a pass is never taken for a full check.
+echo
+echo "-- changelog voicing (${VERSION}) --"
+VOICING="$(printf '%s\n' "$CHANGELOG_CONTENT" | awk '
+  function check(   n, words, max) {
+    if (entry == "") return
+    count++
+    n = split(entry, words, /[ \t]+/)
+    max = (entry ~ /\*\*BREAKING\*\*/) ? 45 : 30
+    if (n > max) print "BAD " n " words, at most " max ": " substr(entry, 1, 70)
+    entry = ""
+  }
+  function phrases(text,   low) {
+    low = tolower(text)
+    if (match(low, /(^|[.;:] )before, |previously|before this fix|corrected from|used to |most importantly|crucially|notably|worth noting|finally|the headline|the big one|the standout|a major improvement|validated by:|certified on:|\(upcoming\)|\[unreleased\]|-skipped/))
+      print "BAD banned phrase \"" substr(low, RSTART, RLENGTH) "\": " substr(text, 1, 70)
+  }
+  function finish() { if (entry != "") { phrases(entry); check() } else if (prose != "") phrases(prose); prose = "" }
+  /^### / {
+    finish(); section = substr($0, 5)
+    if (section !~ /^(New Features|Improvements|Bug Fixes|Breaking Changes|Known Issues|Performance)$/)
+      print "BAD section \"" section "\" is not one the guide names"
+    next
+  }
+  /^- /  { finish(); entry = substr($0, 3); next }
+  /^  /  { if (entry != "") { sub(/^ +/, ""); entry = entry " " $0; next } }
+  /^$/   { finish(); next }
+         { prose = (prose == "") ? $0 : prose " " $0 }
+  END    { finish(); print "COUNT " count + 0 }')"
+while IFS= read -r line; do
+  [[ "$line" == BAD\ * ]] && bad "changelog ${line#BAD }"
+done <<< "$VOICING"
+entries="$(sed -n 's/^COUNT //p' <<< "$VOICING")"
+if [[ -z "$entries" ]]; then
+  bad "the changelog voicing check produced no result — treating as a failure, not a pass"
+elif ! grep -q '^BAD ' <<< "$VOICING"; then
+  ok "section names, entry lengths and banned phrases: ${entries} entries checked"
+fi
+note "NOT CHECKED by this script; read the entry against the guide before tagging: each entry"
+note "names what the user touches and what triggers it, says it once, and gives no root cause."
 
 # ---------------------------------------------------------------- shipped doc version stamps
 # DISCOVERED, not hardcoded: any tracked .md whose first 10 lines or last 5 lines carry a

@@ -16,11 +16,11 @@ PNut-Term-TS downloads to a Propeller 1 and serves as its terminal.
 ### Improvements
 
 - **`-r` and `-f` without an extension**: use the first of `.bin`, `.binary` and `.eeprom`
-  that exists, and the `Downloading` line names it
+  that exists, with `--headless` too, and the `Downloading` line names it
 - **`--exit-on-end-session`**: the end-marker phrase also works in plain text a program
   prints, not only in `debug()` messages
 - **Prompts in the GUI**: text with no line ending, such as `Enter a number: `, appears as
-  soon as the program pauses. Before, it stayed hidden until its line ended
+  soon as the program pauses
 
 ### Bug Fixes
 
@@ -34,9 +34,8 @@ PNut-Term-TS downloads to a Propeller 1 and serves as its terminal.
 - **Preferences**: saving them keeps the PropPlug list and each device's control line
 - **Select PropPlug**: a download after switching devices goes to the device selected
 - **`Ctrl+R` during a recording**: no longer quits the app. The recording carries on
-- **`--headless -r prog`**: finds `prog.bin`, as the GUI does
-- **`--headless` with `--baud` above 2000000 or below 9600**: loads a P2 at 2000000, a rate
-  its loader can hear, and then listens at the rate given
+- **`--headless` with `--baud` above 2000000 or below 9600**: loads a P2 at 2000000, then
+  listens at the rate given
 - **`SIGUSR1` reset in the GUI**: releases the reset line, so the program runs again
 - **Changing a device's control line** while the reset button is pressed in no longer stops
   received data
