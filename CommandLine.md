@@ -18,7 +18,7 @@ Our new PNut-Term-TS will show you the following when you specify `-h` or `--hel
 
 PNut-Term-TS: Usage: pnut-term-ts [options]
 
-PNut Terminal TS - v1.1.4
+PNut Terminal TS - v1.2.0
 
 Options:
   -V, --version            Output the version number

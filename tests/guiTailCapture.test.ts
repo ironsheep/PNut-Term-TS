@@ -111,9 +111,19 @@ async function shutdownStarted(): Promise<void> {
   expect(window.shutdownPromise).toBeDefined();
 }
 
+// A shutdown arms a last-resort exit and never cancels it, because in the application the
+// process is gone by then. Here the process goes on, and it would call exit() in a later test.
+let lastResortExits: NodeJS.Timeout[] = [];
+
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pnut-tail-'));
   jest.clearAllMocks();
+  const realSetTimeout = global.setTimeout;
+  jest.spyOn(global, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: []) => {
+    const timer = realSetTimeout(run, ms, ...args);
+    if (ms !== undefined && ms > SHUTDOWN_DRAIN_TIMEOUT_MS) lastResortExits.push(timer);
+    return timer;
+  }) as typeof setTimeout);
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -126,6 +136,8 @@ afterEach(async () => {
   WindowRouter.resetInstance();
   cleanup();
   jest.restoreAllMocks();
+  lastResortExits.forEach(clearTimeout);
+  lastResortExits = [];
   fs.rmSync(folder, { recursive: true, force: true });
 });
 

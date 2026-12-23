@@ -652,4 +652,4 @@ states which build produced it. Attach the relevant log when reporting an issue.
 
 ---
 
-*Version 1.1.4 — © 2024–2026 Iron Sheep Productions LLC, MIT License*
+*Version 1.2.0 — © 2024–2026 Iron Sheep Productions LLC, MIT License*

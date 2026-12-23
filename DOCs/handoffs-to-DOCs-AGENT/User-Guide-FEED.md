@@ -2,24 +2,24 @@
 
 > ## 📤 HANDOFF SNAPSHOT — not the maintained copy
 >
-> The canonical document is **`DOCs/USER-GUIDE.md`**. Re-snapshotted **2026-12-03** at
-> **v1.1.4**. New since v1.1.3: a paragraph in *5. Headless Mode* on what a headless log
-> holds (every byte until the port closes, the 50 ms quiet wait, a last line with no line
-> ending). The changes since the 2026-09-29 snapshot are the v1.1.2 session-ending rules: `debug(DEBUG_END_SESSION)` ends a
-> run in every mode with no option needed, which replaces the old *End-session markers*
-> section with *Ending a session from your program*. The substantive earlier re-snapshot
-> (2026-09-09, v1.0.7: the baud rename and split, and the exit-code contract) is described in
-> this directory's `README.md`.
+> The canonical document is **`DOCs/USER-GUIDE.md`**. Re-snapshotted **2026-12-22** at
+> **v1.2.0**. New since v1.1.4: a *Propeller 1 programs* section and a troubleshooting entry
+> for a failed Propeller 1 download; `-r` and `-f` find a file named without its extension;
+> every reset uses the control line stored for the device; the end-marker phrase also works
+> in plain text a program prints; neither rate preference is used with `--headless`. The
+> earlier re-snapshots are described in this directory's `README.md`.
 >
 > Edit the canonical copy, then re-snapshot. Never edit both.
 
-*Version 1.1.4*
+*Version 1.2.0*
 
 PNut-Term-TS is a cross-platform debug terminal for the Parallax Propeller 2 (P2).
 It interprets the `debug()` output a P2 program emits over a serial (PropPlug/FTDI)
 connection and renders it through a set of specialized visualization windows, with
 support for downloading programs, recording/replaying sessions, and fully headless
-operation for automation.
+operation for automation. It also downloads to a Propeller 1 (P1) and serves as its
+terminal; the debug windows and the single-step debugger need a P2 (see
+[Propeller 1 programs](#propeller-1-programs)).
 
 ## Table of Contents
 
@@ -63,6 +63,7 @@ automatically.
 - Real-time serial data streaming (default serial baud **2 Mbps**), with an
   off-main-thread serial reader for lossless capture.
 - Download-to-RAM and download-to-flash with automatic P2 reset (DTR or RTS).
+- Download to a Propeller 1's RAM or EEPROM, with terminal and logging.
 - Binary session recording and playback (`.p2rec`).
 - Live performance monitoring.
 - Hierarchical settings: application defaults → user (per-machine) → project.
@@ -111,6 +112,11 @@ On the end-session marker the app **drains in-flight window SAVEs and logs** bef
 exiting, so queued output is never cut off. `--exit-on-end-session` adds the text marker;
 `debug(DEBUG_END_SESSION)` ends the run in every mode, with or without it (see
 [Ending a session from your program](#ending-a-session-from-your-program)).
+
+The log keeps the end of the run: the marker's line, and whatever the program sends just
+after it. The app goes on receiving until the line has been quiet for 50 ms, for half a
+second at most. If the program is still sending then, the log says that output may be
+missing.
 
 ### 4. IDE Integration Mode
 A minimal UI intended to be driven by an editor (e.g. the VS Code Spin2 extension).
@@ -173,9 +179,10 @@ display, and a status bar.
 - **Reset control line** — a button showing the active reset line (**DTR** or **RTS**)
   with a checkbox; click to assert a reset on the P2. The line is configured per device
   in PropPlug Management.
-- **RAM** / **FLASH** — download the loaded binary to the P2's RAM or flash and run it.
-  The adjacent LED is green for the active download target.
-- **📥 Download** — choose a binary file and download it.
+- **RAM** / **FLASH** — choose where **Download** writes: the P2's RAM or its flash. The
+  adjacent LED is green for the chosen target. For a Propeller 1 program, **FLASH** means
+  the board's EEPROM.
+- **📥 Download** — choose a binary file, download it to that target, and run it.
 - **⏺ Record** / **▶ Play** — start/stop a recording and play one back, with a status
   label (e.g. "Ready", "Recording…") alongside.
 
@@ -216,7 +223,7 @@ Accelerators differ by platform (`Cmd` on macOS, `Ctrl` on Windows/Linux).
 | New Recording | | Begin a new recording session |
 | Open Recording… | | Load a `.p2rec` file for playback |
 | Save Recording As… | | Save the current recording |
-| Select PropPlug ▸ | | Choose among connected devices (submenu) |
+| Select PropPlug ▸ | | Choose among known devices (submenu) |
 | Start Recording | Ctrl+R | Begin recording the debug stream |
 | Stop Recording | | End the current recording |
 | Playback Recording | Ctrl+P | Replay the selected recording |
@@ -347,8 +354,9 @@ P2 reset is asserted over DTR or RTS:
 - Parallax PropPlugs and most FTDI adapters → **DTR**.
 - Some clones/adapters → **RTS**.
 
-The control line is stored per device; the `--rts` command-line flag overrides it for
-a session (primarily for `--ide`).
+The control line is stored per device, and every reset uses it: the reset on startup, the
+toolbar button, and the reset that starts a download. The `--rts` command-line flag
+overrides it for a session (primarily for `--ide`).
 
 ---
 
@@ -515,17 +523,19 @@ pnut-term-ts [options]
 ### Options
 | Option | Long form | Argument | Description |
 |--------|-----------|----------|-------------|
-| `-r` | `--ram` | file | Download the file to **RAM** and run |
-| `-f` | `--flash` | file | Download the file to **FLASH** and run |
+| `-r` | `--ram` | file | Download the file to **RAM** and run. Without an extension, the first of `.bin`, `.binary` and `.eeprom` that exists is used |
+| `-f` | `--flash` | file | Download the file to **FLASH** (P2) or **EEPROM** (P1) and run. Finds a file without an extension as `-r` does |
 | `-p` | `--plug` | device | Use the PropPlug at `<device>` (path or serial; partial match OK). Auto-detects if exactly one device is present |
 | `-b` | `--baud` | rate | Set the **serial baud** — DEBUG output and terminal traffic. Normally unnecessary when you download — see *Serial baud* below |
-| | `--downloadbaud` | rate | Set the **download baud** — used only while loading a program into the P2 |
+| | `--downloadbaud` | rate | Set the **download baud** — used only while loading a program into a P2. A P1 always loads at 115200 |
 | `-n` | `--dvcnodes` | | List detected USB serial devices and exit |
-| `-m` | `--match-vendor-only` | | With `-n`, list any FTDI device (VID 0x0403), not just PropPlugs |
+| `-m` | `--match-vendor-only` | | Accept any FTDI device (VID 0x0403), not just PropPlugs, when connecting and with `-n` |
 | `-d` | `--debug` | | Emit detailed diagnostic messages |
 | `-v` | `--verbose` | | Emit verbose messages |
 | `-q` | `--quiet` | | Suppress the banner and non-error text |
 | `-u` | `--log-usb-trfc` | | Write a timestamped USB-traffic log |
+| | `--usb-counts-only` | | With `-u`, log only receive times and byte counts, with no hex dump |
+| | `--diag-serial` | | Log the steps of each reset and download, for troubleshooting the connection |
 | | `--ide` | | IDE-integration mode (minimal UI) |
 | | `--rts` | | Use RTS instead of DTR for reset (works standalone and with `--ide`; overrides the per-device setting) |
 | | `--console-mode` | | Console output mode (adds a delay before close) |
@@ -542,6 +552,8 @@ pnut-term-ts -n                                  # list connected devices
 pnut-term-ts -n -m                               # list all FTDI devices
 pnut-term-ts -r prog.bin -p P9cektn7             # download to RAM and run (GUI)
 pnut-term-ts -f prog.bin                         # download to FLASH and run
+pnut-term-ts -r blink.binary                     # a Propeller 1 program, to RAM
+pnut-term-ts -f blink.binary                     # a Propeller 1 program, to EEPROM
 pnut-term-ts -p P9cektn7 -b 921600               # attach at 921600 serial baud
 pnut-term-ts -r prog.bin --downloadbaud 115200   # slow adapter: load at 115200
 pnut-term-ts -p P9cektn7 -u                      # enable USB-traffic logging
@@ -566,6 +578,51 @@ default the phrase is `END_SESSION` or `DEBUG_END_SESSION` (a case-sensitive sub
 match), so `debug("DEBUG_END_SESSION")` works too. `--end-marker "PHRASE"` substitutes your
 own phrase. Without one of those options, text is never treated as a marker.
 
+The phrase works in `debug()` messages and in plain text the program prints, so a
+Propeller 1 program can end a run too. A phrase inside a backtick display command does not
+end a GUI run.
+
+### Propeller 1 programs
+PNut-Term-TS downloads Propeller 1 programs and then acts as their terminal, in the GUI and
+with `--headless`. Use the same `-r` and `-f`, toolbar and options as for a P2:
+
+```bash
+pnut-term-ts -r blink.binary                      # to RAM, and run
+pnut-term-ts -f blink.binary                      # to EEPROM, and run
+pnut-term-ts --headless -r test.binary --end-marker   # headless, exit on marker
+```
+
+**Which chip a file is for is read from its content**, never from its name, because `.bin`
+and `.binary` are used for both chips. A `.eeprom` file works too. The `Downloading` line
+names the chip and memory chosen, for example
+`Downloading [blink.binary] to Propeller 1 RAM`.
+
+| | Propeller 1 | Propeller 2 |
+|---|---|---|
+| `-r` / `-f` write | RAM / EEPROM | RAM / flash |
+| Download rate | always 115200; `--downloadbaud` does not apply | `--downloadbaud`, default 2000000 |
+| Rate afterwards | 115200, or `--baud` | the binary's own rate, or `--baud` |
+| Terminal, logs, `--timeout`, text markers | yes | yes |
+| Debug windows, COG windows, single-step debugger | no | yes |
+
+- **Print at 115200**, or pass the rate your program uses with `--baud`. The **Serial Baud
+  Rate** preference is not used after a P1 download. With a rate other than 115200, the
+  first characters your program prints can be garbled, because the port changes rate just
+  after the program starts.
+- **To listen to a P1 that is already running**, without a download, pass `-b 115200` (or its
+  own rate). The app cannot tell which chip is attached, and otherwise listens at the
+  preference's rate.
+- **A full 32 KB image takes about 8 seconds to send.** Writing it to EEPROM adds to that.
+- **A prompt with no line ending**, such as `Enter a number: `, appears as soon as the
+  program pauses. What it prints next continues the same line.
+- **A damaged or unsuitable image is refused with its reason**: cut short, wrong checksum,
+  too big for the chip's 32 KB, or, with `-f`, holding data past the first 32 KB. On the
+  command line that is exit code 2, before any device is touched.
+
+If the file is for a Propeller 1 and none answers, the download fails with
+`<file> is a Propeller 1 image; no Propeller 1 answered on <port>`. That is exit code 3 with
+`--headless` or `--exit-on-end-session`; otherwise the app shows the message and stays open.
+
 ### Constraints
 - `-r` and `-f` are mutually exclusive.
 - `--timeout` requires `--headless`, and takes a positive whole number of seconds.
@@ -585,6 +642,9 @@ PNut-Term-TS uses two serial rates, and they do different jobs:
 - **Serial baud** — carries the `debug()` output your program prints *and* anything you
   type at the terminal. It is a single rate because it is a single serial connection.
 - **Download baud** — used only for the moment a program is being loaded into the P2.
+
+This section is about a P2. For a P1, which loads and runs at 115200, see
+[Propeller 1 programs](#propeller-1-programs).
 
 #### Serial baud
 
@@ -634,8 +694,10 @@ preference. Loading takes longer and nothing else changes — the P2 adapts to w
 receives. A value outside 9600–2000000 is refused, with the range named, because outside
 it the chip cannot hear the tool at all.
 
-The two rates are independent: lowering the download baud does not change the rate your
-`debug()` output arrives at.
+Lowering the download baud does not change the rate your `debug()` output arrives at.
+
+**With `--headless`, neither rate preference is used.** Without `--downloadbaud`, the program
+loads at the `--baud` rate, or at 2000000 if you gave none or gave one outside 9600–2000000.
 
 #### Rates above 2 Mbps
 
@@ -654,7 +716,9 @@ intact, or bytes may be dropped. If you run above 2 Mbps we would like to hear w
 
 ### Exit codes
 The same codes are returned whether you run with the GUI or `--headless`, so a
-launching script can branch on `$?` identically in both modes.
+launching script can branch on `$?` identically in both modes. One difference: when a download
+fails, the GUI ends the run with code 3 only under `--exit-on-end-session`. Otherwise it shows
+the error and stays open.
 
 | Code | Meaning |
 |------|---------|
@@ -715,7 +779,18 @@ macOS) in any text field.
   Baud Rate** preference; the P2 adapts to whatever rate it receives, so this costs
   loading time and nothing else.
 
-### P2 doesn't reset / program doesn't start
+### A Propeller 1 download fails
+- `no Propeller 1 answered` means the chip did not reply after three resets. Check power and
+  the cable, and that the board is a Propeller 1. A wrong control line gives the same
+  message; see the next entry.
+- `RAM checksum error` or `the Propeller 1 stopped answering` points at the cable, the
+  adapter or the power supply. Lowering `--downloadbaud` does nothing here.
+- `EEPROM programming error` or `EEPROM verify error` points at the board's EEPROM. The same
+  program may still run with `-r`.
+- Garbled output from a program that did load means it prints at a rate other than 115200.
+  Pass that rate with `--baud`.
+
+### The chip doesn't reset / the program doesn't start
 - The reset control line may be wrong for your adapter. Set **DTR** or **RTS** for the
   device in **Preferences → PropPlug Management**, or pass `--rts` for the session.
 - Parallax PropPlugs use DTR; some clones use RTS.

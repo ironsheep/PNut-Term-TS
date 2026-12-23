@@ -1,7 +1,6 @@
 # Bench playbook: Propeller 1 download (v1.2.0)
 
-**Build:** v1.2.0. If the bench build comes before the version bump, `--version` says 1.1.4; write
-down the commit instead.
+**Build:** v1.2.0, published as a pre-release. `--version` says 1.2.0.
 **Computers:** macOS, Windows, Raspberry Pi. Each exercise is run on all three unless it says otherwise.
 **Hardware:** one Propeller 1 board with a 5 MHz crystal and one Propeller 2 board, each with its USB
 serial adapter. There is no RTS-only adapter.
@@ -10,7 +9,7 @@ logs comes on top, and has not been measured.
 
 | Fill in | Value |
 |---|---|
-| P1 board and adapter | *(waiting for Stephen)* |
+| P1 board and adapter | *(a Parallax board or one of Stephen's own designs; write down which, and its crystal)* |
 | P2 board and adapter | |
 | RTS-only adapter | none (Stephen, 2026-12-22) |
 | Commit or version tested | |

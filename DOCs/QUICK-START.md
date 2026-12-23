@@ -1,5 +1,5 @@
 # PNut-Term-TS Quick Start Guide
-*Version 1.1.4*
+*Version 1.2.0*
 
 ## First Session (2 Minutes)
 
