@@ -30,6 +30,8 @@ PNut-Term-TS downloads to a Propeller 1 and serves as its terminal.
   the end marker or `DEBUG_END_SESSION`
 - **GUI terminal text**: no longer loses characters when a line starting with an ANSI colour
   code, an accented letter or a symbol such as `°` or `█` follows another line
+- **Window > Show Log**: text that arrives while the log window reopens no longer appears
+  in it twice. The log file was unaffected
 - **Quit** (`Ctrl+Q`, `Cmd+Q`): window SAVEs and logs in progress are completed first
 - **Preferences**: saving them keeps the PropPlug list and each device's control line
 - **Select PropPlug**: a download after switching devices goes to the device selected
