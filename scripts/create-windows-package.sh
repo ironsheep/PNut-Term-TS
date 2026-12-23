@@ -59,7 +59,7 @@ download_electron() {
     echo "   📦 Extracting Electron..."
     rm -rf "$electron_dir"
     mkdir -p "$electron_dir"
-    unzip -q "$electron_zip" -d "$electron_dir"
+    extract_zip "$electron_zip" "$electron_dir"
     rm "$electron_zip"
 
     echo "   ✅ Electron $arch ready"

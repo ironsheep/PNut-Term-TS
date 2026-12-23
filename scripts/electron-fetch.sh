@@ -12,6 +12,26 @@
 #   - fails on HTTP >= 400 instead of saving the error body (curl --fail)
 #   - verifies the result is a complete, valid zip before returning
 #   - returns 0 with a verified zip at <dest_zip>, non-zero otherwise
+#
+# test_zip <zip>, extract_zip <zip> <dest_dir>
+#   - use unzip, or 7z where there is no unzip (a Windows build machine may lack it)
+
+test_zip() {
+  if command -v unzip > /dev/null 2>&1; then
+    unzip -tqq "$1" > /dev/null 2>&1
+  else
+    7z t -tzip "$1" > /dev/null 2>&1
+  fi
+}
+
+extract_zip() {
+  if command -v unzip > /dev/null 2>&1; then
+    unzip -q "$1" -d "$2"
+  else
+    7z x -tzip -y "-o$2" "$1" > /dev/null
+  fi
+}
+
 download_and_verify_electron() {
   local url="$1"
   local dest="$2"
@@ -22,8 +42,8 @@ download_and_verify_electron() {
     echo "   ❌ curl not found (required to download Electron)"
     return 1
   fi
-  if ! command -v unzip > /dev/null 2>&1; then
-    echo "   ❌ unzip not found (required to verify Electron archive)"
+  if ! command -v unzip > /dev/null 2>&1 && ! command -v 7z > /dev/null 2>&1; then
+    echo "   ❌ neither unzip nor 7z found (one is required to verify the Electron archive)"
     return 1
   fi
 
@@ -36,7 +56,7 @@ download_and_verify_electron() {
             --connect-timeout 30 -o "$dest" "$url"; then
       # Integrity check — catches truncated downloads and non-zip error bodies
       # that slipped through with a 2xx status.
-      if unzip -tqq "$dest" > /dev/null 2>&1; then
+      if test_zip "$dest"; then
         local bytes
         bytes=$(wc -c < "$dest" | tr -d ' ')
         echo "   ✅ Verified Electron archive (${bytes} bytes)"
